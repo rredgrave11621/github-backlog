@@ -1,0 +1,95 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  riskFromCounts,
+  mergeContainerImageResults,
+  selectNewestTaggedVersion,
+  summarizeContainerImages,
+  summarizeTrivyReport
+} from "../lib/container-security.mjs";
+import { dailyContainerScanSlot, normalizeContainerPackageName, validateContainerScanSchedule } from "../lib/container-security-store.mjs";
+
+test("container risk is derived deterministically from the highest vulnerability severity", () => {
+  assert.equal(riskFromCounts({ CRITICAL: 1, HIGH: 50 }), "critical");
+  assert.equal(riskFromCounts({ HIGH: 1 }), "high");
+  assert.equal(riskFromCounts({ MEDIUM: 1 }), "moderate");
+  assert.equal(riskFromCounts({ LOW: 1 }), "low");
+  assert.equal(riskFromCounts({ UNKNOWN: 1 }), "low");
+  assert.equal(riskFromCounts({}), "clean");
+});
+
+test("Trivy results are deduplicated and fixable findings are counted", () => {
+  const vulnerability = {
+    VulnerabilityID: "CVE-2026-1234",
+    PkgName: "openssl",
+    InstalledVersion: "1.0",
+    FixedVersion: "1.1",
+    Severity: "CRITICAL",
+    PrimaryURL: "https://example.test/CVE-2026-1234"
+  };
+  const summary = summarizeTrivyReport({ Results: [
+    { Target: "debian", Vulnerabilities: [vulnerability, vulnerability] },
+    { Target: "application", Vulnerabilities: [
+      { ...vulnerability, VulnerabilityID: "CVE-2026-9999", Severity: "HIGH", FixedVersion: "" },
+      { ...vulnerability, VulnerabilityID: "CVE-2026-7777", Severity: "MEDIUM", FixedVersion: "2.0" }
+    ] }
+  ] });
+  assert.equal(summary.risk, "critical");
+  assert.deepEqual(summary.counts, { CRITICAL: 1, HIGH: 1, MEDIUM: 1, LOW: 0, UNKNOWN: 0 });
+  assert.equal(summary.findingCount, 3);
+  assert.equal(summary.fixableCount, 1);
+});
+
+test("newest tagged immutable digest is selected while untagged versions are ignored", () => {
+  const packageInfo = { name: "api", html_url: "https://github.com/orgs/example/packages/container/package/api", repository: { full_name: "example/api" } };
+  const digestA = `sha256:${"a".repeat(64)}`;
+  const digestB = `sha256:${"b".repeat(64)}`;
+  const selected = selectNewestTaggedVersion(packageInfo, [
+    { name: digestA, updated_at: "2026-01-01T00:00:00Z", metadata: { container: { tags: ["old"] } } },
+    { name: digestB, updated_at: "2026-02-01T00:00:00Z", metadata: { container: { tags: ["latest", "v2"] } } },
+    { name: `sha256:${"c".repeat(64)}`, updated_at: "2026-03-01T00:00:00Z", metadata: { container: { tags: [] } } }
+  ]);
+  assert.equal(selected.digest, digestB);
+  assert.deepEqual(selected.tags, ["latest", "v2"]);
+  assert.equal(selected.repository, "example/api");
+});
+
+test("scan summary never counts failed images as clean scans", () => {
+  assert.deepEqual(summarizeContainerImages([
+    { risk: "clean", findingCount: 0, fixableCount: 0 },
+    { risk: "failed", findingCount: 0, fixableCount: 0 },
+    { risk: "high", findingCount: 4, fixableCount: 2 }
+  ], 4), {
+    packages: 4, scanned: 2, failed: 1, critical: 0, high: 1,
+    moderate: 0, low: 0, clean: 1, findings: 4, fixable: 2
+  });
+});
+
+test("incremental image results replace only the matching package", () => {
+  const images = mergeContainerImageResults([
+    { packageName: "api", scannedAt: "2026-01-01T00:00:00Z", risk: "high" },
+    { packageName: "web", scannedAt: "2026-01-01T00:00:00Z", risk: "clean" }
+  ], [
+    { packageName: "API", scannedAt: "2026-02-01T00:00:00Z", risk: "clean" }
+  ]);
+  assert.equal(images.length, 2);
+  assert.equal(images.find((image) => image.packageName.toLowerCase() === "api").risk, "clean");
+  assert.equal(images.find((image) => image.packageName === "web").risk, "clean");
+});
+
+test("single-package scan target validation accepts GHCR paths and rejects unsafe input", () => {
+  assert.equal(normalizeContainerPackageName(" svtechnmaa/api_v2 "), "svtechnmaa/api_v2");
+  assert.equal(normalizeContainerPackageName(""), null);
+  assert.throws(() => normalizeContainerPackageName("api package"), /valid GHCR package name/);
+});
+
+test("daily container scan respects the configured local timezone", () => {
+  const schedule = validateContainerScanSchedule({ enabled: true, time: "03:30", timezone: "Asia/Ho_Chi_Minh" });
+  assert.equal(dailyContainerScanSlot(schedule, new Date("2026-11-17T20:29:00Z")), null);
+  assert.deepEqual(dailyContainerScanSlot(schedule, new Date("2026-11-17T20:30:00Z")), {
+    localDate: "2026-11-18",
+    localTime: "03:30",
+    scheduledFor: "2026-11-18 03:30 Asia/Ho_Chi_Minh"
+  });
+  assert.throws(() => validateContainerScanSchedule({ enabled: true, time: "99:00", timezone: "UTC" }), /valid daily scan time/);
+});

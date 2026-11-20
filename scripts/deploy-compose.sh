@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+
+project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$project_root"
+
+runtime_services="app backlog-refresh ci-refresh test-health-audit notification-delivery"
+
+wait_for_container() {
+  container_name=$1
+  expected_health=${2:-none}
+  attempts=0
+  while [ "$attempts" -lt 45 ]; do
+    status=$(docker inspect --format '{{.State.Status}}' "$container_name" 2>/dev/null || true)
+    health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_name" 2>/dev/null || true)
+    if [ "$status" = "running" ] && { [ "$expected_health" = "none" ] || [ "$health" = "$expected_health" ]; }; then
+      return 0
+    fi
+    attempts=$((attempts + 1))
+    sleep 2
+  done
+  echo "[deploy] ${container_name} did not become ready (status=${status:-missing}, health=${health:-missing})." >&2
+  return 1
+}
+
+echo "[deploy] Building the shared backlog-atlas:local image..."
+docker compose build app
+
+echo "[deploy] Ensuring MariaDB is healthy..."
+docker compose up -d mariadb
+wait_for_container backlog-atlas-mariadb healthy
+
+echo "[deploy] Applying checksum-protected database migrations..."
+docker compose run --rm --no-deps db-init npm run db:migrate
+
+echo "[deploy] Recreating every long-running consumer of the shared image..."
+# Force recreation is intentional: Compose otherwise leaves services attached to
+# the previous image ID when backlog-atlas:local is rebuilt under the same tag.
+docker compose up -d --no-deps --force-recreate $runtime_services
+
+wait_for_container backlog-atlas-dashboard healthy
+wait_for_container backlog-atlas-backlog-refresh
+wait_for_container backlog-atlas-ci-refresh
+wait_for_container backlog-atlas-test-health-audit
+wait_for_container backlog-atlas-notification-delivery
+
+expected_image=$(docker image inspect backlog-atlas:local --format '{{.Id}}')
+for service in $runtime_services; do
+  container_id=$(docker compose ps -q "$service")
+  actual_image=$(docker inspect --format '{{.Image}}' "$container_id")
+  restart_count=$(docker inspect --format '{{.RestartCount}}' "$container_id")
+  if [ "$actual_image" != "$expected_image" ]; then
+    echo "[deploy] ${service} is still using ${actual_image}; expected ${expected_image}." >&2
+    exit 1
+  fi
+  echo "[deploy] ${service}: image synchronized · restarts=${restart_count}"
+done
+
+docker compose ps $runtime_services
+echo "[deploy] Deployment complete. MariaDB and named-volume data were preserved."

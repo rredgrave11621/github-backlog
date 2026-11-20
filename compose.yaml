@@ -1,0 +1,255 @@
+name: backlog-atlas
+
+x-mariadb-environment: &mariadb-environment
+  STORAGE_DRIVER: mariadb
+  MARIADB_HOST: mariadb
+  MARIADB_PORT: "3306"
+  MARIADB_DATABASE: "${MARIADB_DATABASE:-backlog_atlas}"
+  MARIADB_USER: "${MARIADB_USER:-backlog_atlas}"
+  MARIADB_PASSWORD: "${MARIADB_PASSWORD:-backlog-atlas-local}"
+  MARIADB_CONNECTION_LIMIT: "${MARIADB_CONNECTION_LIMIT:-6}"
+  MARIADB_REQUIRED: "${MARIADB_REQUIRED:-true}"
+
+# Packaged containers
+# - backlog-atlas-dashboard: dashboard UI and local report/refresh API
+# - backlog-atlas-backlog-refresh: scheduled and on-demand issues/PRs/reviews collector
+# - backlog-atlas-ci-refresh: five-minute GitHub Actions workflow inventory collector
+# - backlog-atlas-test-health-audit: manual + configurable daily strict test execution audit
+# - backlog-atlas-trivy-scan: first-run + manual + configurable daily GHCR vulnerability scan
+# - backlog-atlas-notification-delivery: scheduled Google Chat + Telegram + Gmail delivery
+# - backlog-atlas-report-runner: optional one-shot full backlog + test-health report cycle
+services:
+  mariadb:
+    container_name: backlog-atlas-mariadb
+    image: "${MARIADB_IMAGE:-mariadb:11.4}"
+    environment:
+      TZ: UTC
+      MARIADB_DATABASE: "${MARIADB_DATABASE:-backlog_atlas}"
+      MARIADB_USER: "${MARIADB_USER:-backlog_atlas}"
+      MARIADB_PASSWORD: "${MARIADB_PASSWORD:-backlog-atlas-local}"
+      MARIADB_ROOT_PASSWORD: "${MARIADB_ROOT_PASSWORD:-backlog-atlas-root-local}"
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    command: ["--default-time-zone=+00:00"]
+    restart: unless-stopped
+
+  db-init:
+    container_name: backlog-atlas-db-init
+    image: backlog-atlas:local
+    environment:
+      <<: *mariadb-environment
+      DATA_DIR: /app/data
+    volumes:
+      - backlog-data:/app/data
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    command:
+      - npm
+      - run
+      - db:migrate
+    restart: "no"
+
+  app:
+    container_name: backlog-atlas-dashboard
+    build:
+      context: .
+    image: backlog-atlas:local
+    ports:
+      - "${BACKLOG_PORT:-4173}:4173"
+    environment:
+      <<: *mariadb-environment
+      NODE_ENV: production
+      PORT: "4173"
+      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GH_TOKEN_FILE: /app/data/github-token
+      DATA_DIR: /app/data
+      POLICY_FILE: /app/config/backlog-policy.json
+      BACKLOG_DASHBOARD_URL: "${BACKLOG_DASHBOARD_URL:-http://localhost:4173}"
+      ACKNOWLEDGEMENT_SECRET_FILE: /app/data/acknowledgement-secret
+      GMAIL_CONFIG_FILE: /app/data/gmail.json
+      # Credentials, test sends, manual reports, mappings, and schedule changes are admin-only.
+      DELIVERY_SETTINGS_ADMIN_REQUIRED: "true"
+    volumes:
+      - backlog-data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  runner:
+    container_name: backlog-atlas-report-runner
+    image: backlog-atlas:local
+    profiles:
+      - tools
+    environment:
+      <<: *mariadb-environment
+      GH_TOKEN: "${GH_TOKEN:-}"
+      GH_TOKEN_FILE: /app/data/github-token
+      GITHUB_ORG: "${GITHUB_ORG:-}"
+      STALE_DAYS: "${STALE_DAYS:-7}"
+      GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
+      POLICY_FILE: /app/config/backlog-policy.json
+      DATA_DIR: /app/data
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      OPENAI_MODEL: "${OPENAI_MODEL:-gpt-5.6-sol}"
+    volumes:
+      - backlog-data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    command:
+      - npm
+      - run
+      - cycle
+
+  ci-refresh:
+    container_name: backlog-atlas-ci-refresh
+    image: backlog-atlas:local
+    healthcheck:
+      disable: true
+    environment:
+      GH_TOKEN: "${GH_TOKEN:-}"
+      GH_TOKEN_FILE: /app/data/github-token
+      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
+      CI_REFRESH_SECONDS: "${CI_REFRESH_SECONDS:-300}"
+      DATA_DIR: /app/data
+      POLICY_FILE: /app/config/backlog-policy.json
+    volumes:
+      - backlog-data:/app/data
+      - ./config:/app/config:ro
+    command:
+      - npm
+      - run
+      - ci-refresh
+    restart: unless-stopped
+
+  test-health-audit:
+    container_name: backlog-atlas-test-health-audit
+    image: backlog-atlas:local
+    healthcheck:
+      disable: true
+    environment:
+      <<: *mariadb-environment
+      GH_TOKEN: "${GH_TOKEN:-}"
+      GH_TOKEN_FILE: /app/data/github-token
+      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GH_CONCURRENCY: "${GH_CONCURRENCY:-4}"
+      TEST_HEALTH_CONCURRENCY: "${TEST_HEALTH_CONCURRENCY:-4}"
+      TEST_HEALTH_AUDIT_POLL_SECONDS: "${TEST_HEALTH_AUDIT_POLL_SECONDS:-30}"
+      DATA_DIR: /app/data
+      POLICY_FILE: /app/config/backlog-policy.json
+    volumes:
+      - backlog-data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    command:
+      - npm
+      - run
+      - test-health-audit
+    restart: unless-stopped
+
+  trivy-scan:
+    container_name: backlog-atlas-trivy-scan
+    build:
+      context: .
+      dockerfile: Dockerfile.trivy
+    image: backlog-atlas-trivy:local
+    healthcheck:
+      disable: true
+    environment:
+      <<: *mariadb-environment
+      GH_TOKEN: "${GH_TOKEN:-}"
+      GH_TOKEN_FILE: /app/data/github-token
+      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      DATA_DIR: /app/data
+      TRIVY_CACHE_DIR: /app/.cache/trivy
+      CONTAINER_SCAN_POLL_SECONDS: "${CONTAINER_SCAN_POLL_SECONDS:-30}"
+      CONTAINER_SCAN_PLATFORM: "${CONTAINER_SCAN_PLATFORM:-linux/amd64}"
+      CONTAINER_SCAN_DISCOVERY_CONCURRENCY: "${CONTAINER_SCAN_DISCOVERY_CONCURRENCY:-4}"
+      CONTAINER_SCAN_ON_START: "${CONTAINER_SCAN_ON_START:-true}"
+    volumes:
+      - backlog-data:/app/data
+      - trivy-cache:/app/.cache/trivy
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    command:
+      - npm
+      - run
+      - container-security-scan
+    restart: unless-stopped
+
+  backlog-refresh:
+    container_name: backlog-atlas-backlog-refresh
+    image: backlog-atlas:local
+    healthcheck:
+      disable: true
+    environment:
+      <<: *mariadb-environment
+      GH_TOKEN: "${GH_TOKEN:-}"
+      GH_TOKEN_FILE: /app/data/github-token
+      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      STALE_DAYS: "${STALE_DAYS:-7}"
+      GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
+      BACKLOG_REFRESH_SECONDS: "${BACKLOG_REFRESH_SECONDS:-900}"
+      BACKLOG_CORE_RESERVE: "${BACKLOG_CORE_RESERVE:-750}"
+      BACKLOG_SEARCH_RESERVE: "${BACKLOG_SEARCH_RESERVE:-5}"
+      DATA_DIR: /app/data
+      POLICY_FILE: /app/config/backlog-policy.json
+    volumes:
+      - backlog-data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    command:
+      - npm
+      - run
+      - backlog-refresh
+    restart: unless-stopped
+
+  notification-delivery:
+    container_name: backlog-atlas-notification-delivery
+    image: backlog-atlas:local
+    healthcheck:
+      disable: true
+    environment:
+      <<: *mariadb-environment
+      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GOOGLE_CHAT_WEBHOOK_FILE: /app/data/google-chat-webhook
+      TELEGRAM_CONFIG_FILE: /app/data/telegram.json
+      GMAIL_CONFIG_FILE: /app/data/gmail.json
+      NOTIFICATION_POLL_SECONDS: "${NOTIFICATION_POLL_SECONDS:-30}"
+      NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES: "${NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES:-30}"
+      BACKLOG_DASHBOARD_URL: "${BACKLOG_DASHBOARD_URL:-http://localhost:4173}"
+      ACKNOWLEDGEMENT_SECRET_FILE: /app/data/acknowledgement-secret
+      DATA_DIR: /app/data
+      POLICY_FILE: /app/config/backlog-policy.json
+    volumes:
+      - backlog-data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    command:
+      - npm
+      - run
+      - notification-delivery
+    restart: unless-stopped
+
+volumes:
+  backlog-data:
+  mariadb-data:
+  trivy-cache:

@@ -1,0 +1,659 @@
+# Backlog Atlas
+
+A scheduled GitHub accountability tool that generates a per-person backlog report, a repository test-health audit, and a deterministic GHCR vulnerability inventory. MariaDB is the operational report index; immutable JSON and Markdown remain the audit/export format.
+
+All collection, ownership, age calculation, GHOST detection, scoring, and test-health classification are deterministic Node.js code. The optional model is isolated to human-facing EN+VI summaries; it never decides what counts or whether tests execute.
+
+## Contents
+
+- [How the components work together](#how-the-components-work-together)
+- [Run with Docker](#run-with-docker)
+- [Dashboard and API boundaries](#dashboard-and-api-boundaries)
+- [Generate both reports in one cycle](#generate-both-reports-in-one-cycle)
+- [Accountability and scoring](#accountability-and-scoring)
+- [Deterministic three-way test execution audit](#deterministic-three-way-test-execution-audit)
+- [Scheduled delivery configuration](#scheduled-delivery-configuration)
+- [Google Chat, Telegram, and Gmail delivery](#google-chat-telegram-and-gmail-delivery)
+- [Development and verification](#development-and-verification)
+- [Project layout](#project-layout)
+- [Troubleshooting](#troubleshooting)
+
+## How the components work together
+
+```mermaid
+flowchart LR
+    GH[GitHub REST + GraphQL APIs] --> BR[backlog-refresh]
+    GH --> CI[ci-refresh]
+    GH --> RUN[one-shot report runner]
+    GH --> TRIVY[Trivy GHCR worker]
+
+    BR --> BACKLOG[Deterministic backlog engine]
+    CI --> INVENTORY[Workflow-presence inventory]
+    RUN --> BACKLOG
+    RUN --> HEALTH[Strict test-health engine]
+
+    BACKLOG --> FILES[(backlog-data volume)]
+    INVENTORY --> FILES
+    HEALTH --> FILES
+    TRIVY --> SECURITY[Digest-pinned vulnerability results]
+    SECURITY --> FILES
+    BACKLOG --> DB[(MariaDB)]
+    HEALTH --> DB
+    SECURITY --> DB
+
+    BACKLOG --> SUMMARY[Optional EN+VI summary layer]
+    SUMMARY --> FILES
+    SUMMARY --> DB
+
+    FILES --> APP[Dashboard server + JSON API]
+    DB --> APP
+    APP --> UI[Browser dashboard]
+
+    FILES --> NOTIFY[Notification delivery worker]
+    DB --> NOTIFY
+    NOTIFY --> SPACE[Google Chat Space]
+    NOTIFY --> TELEGRAM[Telegram chat]
+    NOTIFY --> GMAIL[Gmail recipient]
+```
+
+The major runtime components are:
+
+| Compose service | Container | Responsibility | Lifetime |
+|---|---|---|---|
+| `mariadb` | `backlog-atlas-mariadb` | Report index, auth state, schedules, recipient mappings, and delivery history | Long-running |
+| `db-init` | `backlog-atlas-db-init` | Applies checksum-protected schema migrations before dependent services start | One-shot at startup |
+| `app` | `backlog-atlas-dashboard` | Serves the static UI and local JSON API on port 4173 | Long-running |
+| `backlog-refresh` | `backlog-atlas-backlog-refresh` | Collects issues, PRs, reviews, members, owners, bot evidence, and scores every 15 minutes or on demand | Long-running |
+| `ci-refresh` | `backlog-atlas-ci-refresh` | Inventories GitHub Actions workflow-file presence every 5 minutes | Long-running |
+| `test-health-audit` | `backlog-atlas-test-health-audit` | Runs queued strict test-file, CI-wiring, and observed-runner audits manually or once per configured local day | Long-running |
+| `trivy-scan` | `backlog-atlas-trivy-scan` | Discovers GHCR packages and scans the newest tagged immutable digest sequentially; supports all-package schedules and one-package on-demand scans | Long-running |
+| `notification-delivery` | `backlog-atlas-notification-delivery` | Fans weekly reports and continuous WARN/CRIT/NUKE reminders out to Google Chat, Telegram, and Gmail | Long-running |
+| `runner` | `backlog-atlas-report-runner` | Generates the complete backlog and strict test-health reports | On-demand `tools` profile |
+
+Three named volumes survive normal container recreation:
+
+| Volume | Contents |
+|---|---|
+| `backlog-data` | Immutable reports, latest-report pointers, refresh control/status files, organization registry, and private GitHub/Chat/Telegram/Gmail credentials |
+| `mariadb-data` | MariaDB data files |
+| `trivy-cache` | Trivy vulnerability databases; each image scan uses an isolated in-memory artifact cache, while registry credentials live in a temporary directory removed after each scan |
+
+### Continuous backlog path
+
+One scheduled or manual backlog refresh flows through the system as follows:
+
+1. `backlog-refresh` combines the default `GITHUB_ORG` with organizations registered in the UI.
+2. It checks GitHub's current core and Search API budgets. If the configured reserves would be crossed, it waits for reset instead of publishing a partial result.
+3. `lib/github-backlog.mjs` enumerates repositories, token-visible members, assigned issues, authored PRs, pending review requests, comments, reviews, and timeline evidence through `gh api`.
+4. `lib/repository-ownership.mjs` adds token-visible direct repository admins and organization team assignments. Missing GitHub permission becomes explicit `unavailable` evidence, not a guessed owner.
+5. Deterministic code assigns accountable people, computes age/severity, finds the last human interaction, counts configured bot activity, marks GHOST items, and calculates scores.
+6. The valid snapshot is written atomically with mode `0600` and indexed in MariaDB. A failed refresh leaves the last valid snapshot untouched.
+7. The browser polls for a newer snapshot every minute and rerenders when one appears.
+
+The web container does not need to perform the authenticated collection itself. A manual refresh writes `/app/data/backlog-refresh-request.json`; the worker publishes progress to `/app/data/backlog-refresh-status.json`. Both files live in the shared `backlog-data` volume, and request IDs prevent overlapping scans.
+
+### Complete report-cycle path
+
+`npm run cycle -- --org YOUR_ORG` is the authoritative two-report run:
+
+1. Verify GitHub authentication.
+2. Run `collectBacklog()` to build all repository, member, ownership, item, bot, age, severity, and score evidence.
+3. Run `collectTestHealth()` against the same repository inventory to inspect test paths plus actual GitHub Actions runs, jobs, and runner steps.
+4. Optionally run `summarizePeople()` using only the already-computed person/item evidence.
+5. Write one immutable cycle directory and its SHA-256 manifest.
+6. Persist the completed backlog, test-health report, and summaries to MariaDB in one transaction.
+
+The five-minute `ci-refresh` component is intentionally cheaper and answers only “does a workflow file exist?” It does not replace the strict execution audit and cannot promote a repository to `runs-in-CI`.
+
+### Read and delivery path
+
+`server.mjs` loads the newest valid report across MariaDB and immutable files, exposes it through `/api`, and serves the dependency-free UI in `public/`. The browser never calls GitHub directly.
+
+The notification worker reads the schedule, recipient mappings, and reminder-event ledger from MariaDB, private Google Chat, Telegram, and Gmail credentials from `backlog-data`, and the latest reports from the shared report loaders. When a weekly delivery is due and the backlog is fresh, it sends the report through every configured channel. Google Chat receives its overall message, leaderboard, and mapped per-person thread; Telegram receives a compact overall report with the leaderboard and dashboard button; Gmail receives an HTML and plain-text overall report. When continuous reminders are enabled, WARN is summarized twice per week while the highest-due human-owned CRIT or NUKE action is sent independently to every configured channel. Unique delivery keys and persisted send history prevent duplicates after restarts.
+
+## Run with Docker
+
+Copy `.env.example` to `.env`, replace both MariaDB passwords, then build and start the complete stack:
+
+```bash
+docker compose up --build -d
+```
+
+For upgrades after the first startup, use the synchronized deployment command:
+
+```bash
+GH_TOKEN="$(gh auth token)" GITHUB_ORG=YOUR_ORG npm run deploy:compose
+```
+
+This builds `backlog-atlas:local`, applies database migrations, and force-recreates every long-running consumer of that shared image: `app`, `backlog-refresh`, `ci-refresh`, `test-health-audit`, and `notification-delivery`. The image ID is verified after startup so one worker cannot silently remain on an older build. MariaDB and both named volumes are preserved.
+
+Open <http://localhost:4173>. MariaDB data persists in `mariadb-data`; immutable reports persist in `backlog-data`. `db-init` applies checksum-protected schema migrations before the dashboard starts. Legacy JSON history import is an explicit maintenance task (`docker compose run --rm db-init npm run db:import`) so routine image updates do not replay the full archive.
+
+Useful commands:
+
+```bash
+docker compose ps
+docker compose logs -f app
+docker compose logs -f backlog-refresh
+docker compose logs -f test-health-audit
+docker compose logs -f trivy-scan
+docker compose logs -f notification-delivery
+docker compose logs db-init
+docker compose down
+```
+
+To generate both reports from inside the container, create a local `.env` from `.env.example`, set `GITHUB_ORG` and a read-only `GH_TOKEN`, then run:
+
+```bash
+docker compose --profile tools run --rm runner
+docker compose restart app
+```
+
+The GitHub token is passed at runtime and is not stored in the image or MariaDB. To remove both database and immutable report volumes, explicitly run `docker compose down -v`; this is destructive and is not needed for normal rebuilds.
+
+You can also add or rotate the GitHub token from **Data settings → Collector access** in the dashboard. The server verifies the token with GitHub before saving it as `/app/data/github-token` in the private `backlog-data` volume with mode `0600`. The browser never receives the saved token, and comment bodies remain unstored. A dashboard-managed token takes precedence so it can rotate an older container credential; `GH_TOKEN` remains the fallback when no dashboard token has been saved.
+
+When an organization is entered, **Save, verify & pull** immediately queues its backlog collection after GitHub accepts the token, shows collection progress, and loads the completed snapshot. **Add & load org** performs the same refresh and can also be used later without re-entering the token.
+
+### Administrator access
+
+Credential changes and new-organization connections are server-protected. On first setup, **Data settings** asks for a new administrator username/password and the GitHub token already saved by the dashboard; possession of that existing token prevents an unrelated viewer from claiming admin access. Passwords are salted and hashed with `scrypt`. Eight-hour sessions are represented by random HTTP-only `SameSite=Strict` cookies, while MariaDB stores only their SHA-256 hashes and expiry times. Five failed login or setup attempts from one client trigger a 15-minute cooldown.
+
+After setup, unauthenticated viewers can read reports and refresh an organization that is already registered. Only a signed-in administrator can save, rotate, or disconnect the GitHub token or connect a previously unknown organization.
+
+## MariaDB storage
+
+The official Node.js MariaDB connector uses a bounded connection pool. All tables use InnoDB, `utf8mb4`, foreign keys, and UTC timestamps. The initial schema is [db/migrations/001_initial.sql](db/migrations/001_initial.sql).
+
+Important configuration:
+
+```text
+STORAGE_DRIVER=mariadb
+MARIADB_IMAGE=mariadb:11.4
+MARIADB_HOST=mariadb
+MARIADB_PORT=3306
+MARIADB_DATABASE=backlog_atlas
+MARIADB_USER=backlog_atlas
+MARIADB_PASSWORD=<application secret>
+MARIADB_ROOT_PASSWORD=<root initialization secret>
+MARIADB_CONNECTION_LIMIT=6
+MARIADB_REQUIRED=true
+```
+
+For an externally managed production database, set `MARIADB_HOST` and the credentials to the managed endpoint and run the migration command from a network-authorized deployment job:
+
+```bash
+npm run db:migrate
+npm run db:import -- --data-dir data
+```
+
+`db:init` combines both operations. Migrations are ordered, checksum-protected, and serialized with a MariaDB advisory lock. The importer is idempotent; legacy test-health artifacts with incomplete classifications are rejected while their valid backlog half can still be indexed.
+
+Completed cycles are written in one transaction. The normalized tables support filtering and trends, while `backlog_reports` and `test_health_reports` retain the exact deterministic JSON payload. API loaders merge MariaDB and file history by organization and generation time, prefer the database for equal reports, and fall back to immutable files if MariaDB cannot be read.
+
+The health endpoint reports database connectivity:
+
+```text
+GET /api/health
+```
+
+When `MARIADB_REQUIRED=true`, a disconnected database makes this endpoint return HTTP 503. The current refresh request/status control files remain on the shared volume for backward-compatible worker coordination; the initialized `refresh_requests` table is reserved for the next queue migration.
+
+## Run the draft
+
+```bash
+npm start
+```
+
+Open <http://localhost:4173>. Until a real snapshot exists, the app shows an empty state and asks for an organization; it does not load fictional sample data.
+
+## Dashboard and API boundaries
+
+The dashboard has six user-facing areas:
+
+- **Neglect report** — organization totals, ranking, filters, severity transitions, trends, and per-person queues
+- **People** — active token-visible organization members; clicking a member opens that person's internal detail view
+- **Repositories** — repository metadata, token-visible owner/team evidence, backlog totals, policy tier, and latest test health
+- **Test health** — the exact `runs-in-CI`, `present-but-not-running`, and `no-tests` classifications and their evidence
+- **Image security** — digest-pinned Trivy findings for the newest tagged GHCR package version, with CRITICAL/HIGH counts, CRITICAL/HIGH-only fixable totals, failures, one-package or all-package manual scans, and configurable daily scheduling. Scans execute one package at a time and publish each result to the dashboard immediately.
+- **Schedule** — weekly report day/time, continuous reminder control, Google Chat webhook, Telegram bot/chat, tests, manual overall sends, and member mappings
+- **Help** — scoring and interpretation guidance
+
+The browser is a view/controller over stored reports. Collection credentials remain on the server/worker side, and the browser never makes direct GitHub API calls.
+
+Important endpoints:
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/health` | Process and MariaDB health |
+| `GET` | `/api/policy` | Active public scoring/test policy |
+| `GET` | `/api/snapshot/latest?org=ORG` | Latest backlog plus recalculated metrics and trends |
+| `GET` | `/api/test-health/latest?org=ORG` | Latest strict three-way test audit |
+| `GET/POST` | `/api/test-health/audit?org=ORG` | Read audit status or queue an admin-only manual audit |
+| `PUT` | `/api/test-health/audit/schedule?org=ORG` | Save the admin-only daily time/timezone schedule |
+| `GET` | `/api/ci-inventory/latest?org=ORG` | Latest workflow-presence inventory |
+| `GET` | `/api/organizations` | Registered organizations |
+| `GET` | `/api/backlog/refresh/status` | Refresh-worker status |
+| `POST` | `/api/backlog/refresh` | Queue an on-demand organization refresh |
+| `GET/POST/DELETE` | `/api/admin/session` | Inspect, create, or end an admin session |
+| `POST` | `/api/admin/setup` | Create the first administrator |
+| `GET/PUT/DELETE` | `/api/github-auth` | Inspect, save/verify, or disconnect the GitHub credential |
+| `GET/PUT` | `/api/schedule` | Read or update the delivery schedule |
+| `GET/PUT/DELETE` | `/api/google-chat` | Inspect, save, or remove the Chat webhook |
+| `PUT` | `/api/google-chat/recipients` | Save GitHub-login to Google Chat/Telegram mention mappings |
+| `POST` | `/api/google-chat/test` | Send a bounded Chat webhook test |
+| `POST` | `/api/google-chat/overall` | Send the current overall report and leaderboard |
+| `GET/PUT/DELETE` | `/api/telegram` | Inspect, verify, or remove Telegram bot settings |
+| `POST` | `/api/telegram/test` | Send one explicit Telegram connection test |
+| `POST` | `/api/telegram/overall` | Send the current overall report to Telegram |
+| `GET/PUT/DELETE` | `/api/gmail` | Inspect, verify, or remove Gmail SMTP settings |
+| `POST` | `/api/gmail/test` | Send one explicit Gmail connection test |
+| `POST` | `/api/gmail/overall` | Send the current overall report by email |
+
+`GET /api/backlog` remains as a legacy live endpoint.
+
+## Connect live GitHub data
+
+1. Authenticate the GitHub CLI:
+
+   ```bash
+   gh auth login
+   ```
+
+2. Start the app, click **Connect org**, and enter the organization login.
+
+The server uses `gh api` to read stale open work, comments, reviews, and requested reviewers. No GitHub write operations are performed.
+
+## Generate both reports in one cycle
+
+The primary command regenerates the per-person backlog and repository test-health audit together:
+
+```bash
+npm run cycle -- --org YOUR_ORG
+```
+
+Each cycle writes:
+
+- `backlog.json` — deterministic issues, authored PRs, review requests, ages, last-human evidence, GHOST flags, and scores
+- `test-health.json` — deterministic repository trees, detected tests, CI test commands, latest GitHub Actions runs, and health states
+- `summaries.json` — the only model-eligible artifact; EN+VI person briefs
+- `backlog.md` and `test-health.md` — rendered human-facing reports
+- `manifest.json` — artifact boundaries, byte sizes, and SHA-256 hashes
+
+The complete cycle is under `data/cycles/<cycle-id>/`. Compatibility copies of the latest backlog and test-health JSON are written to `data/` for the dashboard APIs.
+
+Use `--no-summaries` to generate only deterministic output. Run `npm run cycle -- --help` for all options.
+
+## CI workflow inventory — presence only
+
+To inventory GitHub Actions workflow presence across every organization repository without inspecting tests or runs:
+
+```bash
+npm run ci-inventory -- --org YOUR_ORG
+```
+
+A repository is `has-workflow` only when its complete default-branch tree contains at least one file directly under `.github/workflows/` ending in `.yml` or `.yaml`. Otherwise it is `no-workflow`. The report records every matching path and refuses to publish if a repository tree is truncated or unreadable.
+
+The presence-only inventory remains available from `GET /api/ci-inventory/latest` for automation and diagnostics. The main dashboard now uses the stricter test-health report described below, because finding a workflow file does not prove that tests execute.
+
+### Five-minute automatic refresh
+
+The `ci-refresh` Docker service runs one inventory immediately and then repeats five minutes after each completed attempt. Failed attempts leave the last valid report untouched. The browser polls the latest full test-health artifact every five minutes, so a newly generated report cycle appears without a page reload; it does not rerun the API-expensive full audit every five minutes.
+
+Start the dashboard and worker with the token from the authenticated GitHub CLI session:
+
+```bash
+GH_TOKEN="$(gh auth token)" GITHUB_ORG=YOUR_ORG docker compose up -d app ci-refresh
+docker compose logs -f ci-refresh
+```
+
+The interval defaults to `300` seconds and can be changed with `CI_REFRESH_SECONDS` (minimum 60 seconds).
+
+### Manual and configurable daily strict audit
+
+The **Test health** panel has two separate controls for the expensive, evidence-complete audit:
+
+- **Run audit now** queues one durable MariaDB request. Repeated clicks reuse the pending/running request instead of overlapping scans.
+- **Daily audit** accepts a local time and IANA timezone. The scheduler creates at most one request per organization and local calendar date after that time.
+
+The `test-health-audit` worker polls the queue every 30 seconds, enumerates all repositories, detects matched test files and CI test commands, then inspects the latest default-branch GitHub Actions jobs and runner steps. The UI shows queued/running progress and loads the new report when it completes. If any repository has incomplete GitHub evidence, the run is marked failed and the previous valid report remains visible; no guessed classification is published.
+
+Manual execution and schedule changes require an administrator session because a full organization audit can consume many GitHub API requests. Reading audit state and the last completed report remains public. Configure worker polling with `TEST_HEALTH_AUDIT_POLL_SECONDS` (10–3600) and parallel repository collection with `TEST_HEALTH_CONCURRENCY` (1–12).
+
+### Fresh backlog automation and on-demand refresh
+
+The `backlog-refresh` service collects stale issues, authored pull requests, and unanswered review requests immediately at startup and then 15 minutes after every completed attempt. The longer cadence protects GitHub's 30-request-per-minute Search API budget while the CI workflow inventory remains on its separate five-minute schedule.
+
+Before every scan, the worker reads GitHub's current rate-limit counters. By default it starts only when at least 1,150 core requests and 6 search requests remain, leaving reserves of 750 core and 5 search requests after the estimated scan cost. When budget is low, it defers until GitHub's reset time instead of publishing incomplete data.
+
+The ↻ button requests a fresh server-side collection and follows its status until the new snapshot is ready. Concurrent clicks do not start overlapping scans. The app container has no GitHub token: refresh requests and worker status travel through the shared data volume.
+
+Use **Data settings → Add & load org** to register another organization. The dashboard sends the organization to the authenticated worker, waits for a successful collection, and only then saves it. Saved organizations appear as suggestions in the dialog and are all refreshed in subsequent scheduled cycles. The token must have read access to every organization you add.
+
+Relevant local endpoints:
+
+```text
+GET  /api/organizations
+POST /api/backlog/refresh
+GET  /api/backlog/refresh/status
+```
+
+Configure the cadence with `BACKLOG_REFRESH_SECONDS` (minimum 300), and the protected budget with `BACKLOG_CORE_RESERVE` and `BACKLOG_SEARCH_RESERVE`.
+
+## Collect only the backlog snapshot
+
+Authenticate once, then collect the whole organization:
+
+```bash
+gh auth login -h github.com
+npm run collect -- --org YOUR_ORG
+```
+
+Or start with one or more repositories:
+
+```bash
+npm run collect -- --repo YOUR_ORG/itim
+npm run collect -- --repo YOUR_ORG/api --repo YOUR_ORG/console
+```
+
+Snapshots are written to `data/*.json` with file mode `0600` and are ignored by Git. They include:
+
+- Active repository inventory and criticality policy
+- Organization members visible to the authenticated token, including members with zero stale actions
+- Per-person issues, authored PRs, and outstanding review requests
+- NEW items in the 0–6 day grace window, tagged separately and scored at zero
+- General PR comments, submitted reviews, and inline review comments, with deterministic Qodo/CodeRabbit actor counts used for GHOST detection and dashboard sorting
+- Deterministic severity and neglect scores
+- Collection query, truncation warning, and failed-detail diagnostics
+
+Use `--stdout` for pipelines or `--out path/report.json` for an explicit destination. Run `npm run collect -- --help` for every option.
+
+When the web app starts, it automatically loads the newest valid snapshot across MariaDB and the immutable `data/` files. No sample preview is loaded when collected data is unavailable. The snapshot endpoint is read-only:
+
+```text
+GET /api/snapshot/latest
+GET /api/snapshot/latest?org=YOUR_ORG
+```
+
+The endpoint recalculates unique-item versus accountability-action metrics, performs a GHOST and identity audit, and compares the newest snapshot with the previous snapshot from the same organization. With only one snapshot, trend status is `baseline`; the next collection produces real score deltas, new work, resolved work, severity escalation, and new GHOST counts.
+
+The backlog toolbar can filter to **Bot activity** and sort people and their PR/review items by **Bot comments**. Bot identities and counts are collected in code from issue comments, submitted reviews, and inline pull-request review comments. Comment bodies are never stored; only actor, interaction type, timestamp, and GitHub URL are retained as evidence.
+
+## Scoring and repository policy
+
+All thresholds, points, GHOST bot logins, multipliers, and repository classifications live in [config/backlog-policy.json](config/backlog-policy.json). The file is validated when the server or collector starts; invalid policy prevents startup rather than silently producing incorrect scores.
+
+After changing policy, collect a fresh snapshot so the stored item scores reflect the new rules. Docker Compose mounts `./config` read-only into both the dashboard and collector containers. The active public policy is available at `GET /api/policy`.
+
+## Accountability and scoring
+
+- Open issues → every assignee
+- Open pull requests → author
+- Unanswered review requests → each requested user or team
+- NEW at 0–6 days → visible in the dashboard, 0 points
+- WARN at 7–29 days → 8 points
+- CRIT at 30–89 days → 25 points
+- NUKE at 90+ days → 60 points
+- GHOST (CodeRabbit/Qodo activity and zero human replies) → ×1.75
+- Repository named `itim` → minimum CRIT and ×2
+- Internal, experimental, sandbox, playground, prototype, or lab repos → ×0.5
+
+The same pull request may appear in its author’s queue and in one or more reviewer queues because those are separate actions.
+
+Every work card carries exactly one current severity badge: `NEW · GRACE`, `WARN`, `CRIT`, or `NUKE`. The evidence line shows the next threshold and remaining whole days. Scheduled snapshots recalculate the deterministic state, and the open dashboard checks for a newer snapshot every minute so promotions appear without a manual page reload. Zero-tolerance repositories promote directly from NEW to CRIT at day 7.
+
+For NEW issues and authored PRs, age starts at `created_at`; after the grace window, staleness uses the item’s last update. A pending review request uses the latest matching `review_requested` timeline event, so a request added to an older PR can still be tagged NEW correctly. If GitHub does not expose timeline evidence, the deterministic fallback is the PR creation time and the evidence records that fallback.
+
+## Organization member directory
+
+The dashboard’s **People** navigation opens a separate organization directory. It lists every member returned by `GET /orgs/{org}/members`, joins members to their deterministic stale-action count and neglect score, and keeps zero-backlog members visible.
+
+For each member, the collector checks organization contribution activity over the previous 365 days. A member with no observed organization commits, issues, pull requests, reviews, or collected human comments is temporarily hidden until activity returns. If GitHub does not expose enough activity evidence, the status is `unknown` and the member remains visible.
+
+GitHub may omit hidden memberships unless the token and authenticating user have sufficient organization access. The dashboard therefore labels the count as **token-visible** and stores the API visibility warning in the snapshot rather than claiming the list is universally complete.
+
+## Repository directory
+
+The **Repositories** navigation lists every repository returned by the organization inventory, including repositories with no tracked backlog. It joins repository metadata, deduplicated open work, accountability actions, neglect score, criticality policy, and the latest test-health classification without making another browser-side GitHub request.
+
+Filters cover active repositories, repositories with tracked backlog, and archived repositories. Sorting supports name, neglect score, open work, and test-health gaps. Clicking a repository name opens that repository on GitHub; clicking the arrow button opens the internal detail modal with state, ownership, test evidence, and highest-priority work.
+
+## English summaries — isolated model layer
+
+Set `OPENAI_API_KEY` to generate grounded English briefs through the Responses API. The default model is `gpt-5.6-sol`; override it with `OPENAI_MODEL`. When no key is present—or a model call fails—the report uses a deterministic grounded English summary.
+
+The model receives only the person name and deterministic scored-item evidence. It never receives a request to enumerate, classify, detect, count, score, or audit repositories. The test-health report never calls the model.
+
+## Deterministic three-way test execution audit
+
+Every organization repository—including archived repositories and forks—is assigned exactly one report classification:
+
+- `runs-in-CI` — unit/integration test files exist and a matching, non-skipped test step was observed in the latest default-branch GitHub Actions runner execution; a failed test step still counts as executed
+- `present-but-not-running` — test files exist, but no matching runner execution was observed; merely finding a workflow file or test command does not count
+- `no-tests` — a complete default-branch tree contains no files matching the explicit unit/integration test rules
+
+Repository trees, CI files, workflow runs, jobs, and individual runner steps are read through `gh api`. Path, command, and runner-step patterns live in `config/backlog-policy.json`. External CI configuration is recorded, but without GitHub Actions runner-step evidence it is conservatively classified as `present-but-not-running`.
+
+Strict evidence mode is the default. If any repository tree, CI file, workflow metadata, run, or job evidence required for classification cannot be read, the cycle fails without writing a guessed three-way report.
+
+The latest deterministic test-health JSON is available from `GET /api/test-health/latest` after the first full cycle. The dashboard exposes three filters (`Runs in CI`, `Tests not running`, `No tests`) and shows, per repository, detected suite kinds and file paths, CI configuration and command evidence, observed runner steps, and the deterministic reason for the classification.
+
+## Scheduled delivery configuration
+
+The dashboard Schedule dialog provides a recurring Monday–Sunday picker, a 24-hour time control, an IANA timezone selector, and a separate continuous-reminder switch. The selected timezone controls weekly report and WARN-digest timing plus displayed timestamps; CRIT and NUKE selection runs continuously regardless of local day or hour. Existing schedules without timezone data default to `Asia/Ho_Chi_Minh`. With MariaDB configured, the choice is saved to `delivery_schedules` and mirrored to the shared data volume for rollback compatibility. It is available through:
+
+```text
+GET /api/schedule
+PUT /api/schedule
+```
+
+Schedule changes require an authenticated dashboard administrator. Weekly delivery and priority reminders can be armed after at least one channel—Google Chat, Telegram, or Gmail—is configured. One schedule fans the same report evidence out to every configured channel.
+
+## Google Chat, Telegram, and Gmail delivery
+
+The `notification-delivery` service supports three independent channels. Google Chat uses an incoming Space webhook and keeps its weekly organization report, leaderboard, and mapped per-person messages in one thread. Telegram uses the HTTPS Bot API and sends one compact weekly organization report containing the leaderboard and a dashboard button. Gmail uses authenticated Gmail SMTP with a Google App Password and sends multipart HTML/plain-text email to one configured report mailbox.
+
+Each cycle begins with the colorful organization summary, followed by a deterministic top-three human neglect leaderboard in the same thread. Shared queues and bot identities are excluded. Every ranked entry names its highest-scoring stale item and adds a short grounded EN+VI roast; ranking and evidence remain code-computed rather than model-generated.
+
+1. Create a Space and add the intended team members.
+2. In Google Chat, open **Apps & integrations → Add webhooks** and copy the webhook URL.
+3. Sign in as a dashboard administrator and open **Schedule**.
+4. Save the masked webhook URL. Saving does not send a message.
+5. Add a numeric Google Chat user ID for each GitHub member who should be mentioned.
+6. Use **Send test** to make the first external post.
+7. Enable scheduled delivery and save the weekday/time.
+
+The webhook is stored as `/app/data/google-chat-webhook` with mode `0600` in the private `backlog-data` volume and is never stored in MariaDB or returned to the browser. Cross-channel recipient mappings and idempotent delivery history are stored in MariaDB. A mapping may contain a Google Chat numeric user ID, a Telegram `@username`, or both. Disconnecting Google Chat leaves the schedule armed when Telegram is connected; otherwise it safely disarms both schedule modes.
+
+The worker waits for a backlog snapshot no older than `NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES` (30 by default). Its unique key is organization plus local calendar week/day, so container restarts cannot produce a second scheduled delivery for the same date. People are mentioned in Google Chat only when they have an enabled numeric Chat ID and open actions. Telegram uses an enabled mapped `@username` in leaderboard entries and personal priority reminders; otherwise it falls back to the grounded GitHub login and never guesses identities.
+
+### Continuous WARN/CRIT/NUKE reminders
+
+The reminder switch enables a bounded workday stream: Monday–Friday from 08:00 inclusive until 17:30 exclusive in the schedule timezone. NEW work remains in the weekly report only. WARN actions are eligible for up to two bounded digests at two and five days after the selected weekly report day; an occurrence outside the workday window is skipped. CRIT actions become eligible 120 minutes after their previous logical reminder, and NUKE actions become eligible after 60 minutes. The organization emits no more than one logical priority reminder per 60 minutes. Manual channel tests and the separately scheduled weekly report are not restricted by this reminder window.
+
+For every due CRIT or NUKE action, code calculates `dueRatio × scoreFactor × ageBoost × fairness`. `dueRatio` is elapsed minutes divided by the level interval; `scoreFactor` is `1 + itemScore / 60`; `ageBoost` grows from 1 to 2 as an item moves beyond its severity threshold; and `fairness` is `1 / (1 + reminders sent to that person in the previous six hours)`. The highest result wins, with a stable hash used only to break exact ties. The existing item score already contains severity, GHOST, and repository-criticality effects. Shared queues, bots, NEW, and WARN actions are excluded from the individual priority queue.
+
+One unique database delivery key is claimed before every fanout, and each successful logical priority send is recorded in `priority_reminder_events`, so restarts and overlapping polls cannot bypass the global or same-item interval. Every reminder is an independent top-level message in both channels. Google Chat requests are serialized at least 1.1 seconds apart; Telegram requests are serialized at least 3.2 seconds apart. Both clients retry HTTP 429, server, and transient network failures with bounded exponential backoff. Reminder selection, timing, and message evidence are deterministic; no LLM participates.
+
+Each CRIT/NUKE reminder includes an **Acknowledge for 24h** control. Telegram uses a URL inline-keyboard button. Google Chat uses an `openLink` card button when `BACKLOG_DASHBOARD_URL` is HTTPS; for an internal HTTP dashboard it emits a normal Chat hyperlink instead, because Google Chat upgrades card-button HTTP targets to HTTPS. Both open `/acknowledge` on the configured dashboard, where the user confirms the action before any state changes. The link contains a signed, expiring bearer token scoped to the exact organization and accountability action. Backlog Atlas stores only the resulting acknowledgement—not the token—and excludes that action from reminder selection until `snoozed_until`. If GitHub still reports the action after 24 hours, its normal CRIT/NUKE interval resumes automatically.
+
+The signing key is generated automatically on first use and stored at `/app/data/acknowledgement-secret` with file mode `0600` in the shared private Docker volume. Treat acknowledgement links as bearer links: anyone who receives one can pause that exact action, but cannot alter the signed owner, repository, type, number, or snooze duration. A `GET` only validates and displays the confirmation page; the MariaDB write happens through an explicit `POST`, preventing link-preview crawlers from acknowledging reminders.
+
+The first successful acknowledgement also posts one confirmation to every configured notification channel. Google Chat replies in the original reminder thread when the signed reminder contains a thread key; Telegram posts in the configured chat; Gmail sends to the configured report mailbox. Reopening the page or replaying the same POST while the acknowledgement is active neither extends the window nor sends duplicate confirmations. Since this is a bearer-link flow rather than channel OAuth, confirmation text says the reminder was acknowledged *for* the mapped owner and does not claim the clicker's identity was verified.
+
+When the 24-hour window expires, the notification worker checks it during the next workday reminder window. If the exact action is gone or is no longer CRIT/NUKE, the acknowledgement is closed silently. If it remains CRIT/NUKE, the worker sends one **Acknowledgement expired · still unresolved** message through Google Chat, Telegram, and Gmail when configured, marks the expiry notification complete, and resumes normal priority reminders. Failed expiry sends are released for retry after 15 minutes within a later work window. The expiry notice is also recorded as a logical priority send, so the global 60-minute gap prevents an ordinary reminder from following immediately.
+
+Everything posted in the Space is visible to all Space members. Treat the webhook URL as a password and rotate it from Google Chat if it is ever exposed.
+
+Admin-protected delivery-settings endpoints:
+
+```text
+GET|PUT|DELETE /api/google-chat
+PUT            /api/google-chat/recipients
+POST           /api/google-chat/test
+POST           /api/google-chat/overall
+GET|PUT|DELETE /api/telegram
+POST           /api/telegram/test
+POST           /api/telegram/overall
+GET|PUT|DELETE /api/gmail
+POST           /api/gmail/test
+POST           /api/gmail/overall
+PUT            /api/schedule
+```
+
+### Telegram setup
+
+1. Open `@BotFather` in Telegram, run `/newbot`, and copy the generated bot token.
+2. Add the bot to the destination group or channel. A channel must allow the bot to post. For a private chat, open the bot and send `/start` first.
+3. Obtain the numeric destination chat ID, such as `-1001234567890`, or use a public `@channel` username.
+4. Open **Schedule**, enter the masked bot token and Chat ID, then choose **Save & verify**. Backlog Atlas calls `getMe` and `getChat`; verification sends no message.
+5. Use **Send test** for an explicit connection message or **Send overall report** for the current real report.
+
+The normalized token, chat ID, and verified display metadata are stored in `/app/data/telegram.json` with mode `0600`. Status responses expose the chat ID/title and bot username but never return the bot token. Disconnecting Telegram leaves Google Chat intact; the schedule is disarmed only when no delivery channel remains.
+
+### Gmail setup
+
+1. Enable 2-Step Verification on the Google account used as the sender.
+2. Create a Google App Password for Backlog Atlas. Do not enter the account's normal password.
+3. In **Schedule → Gmail**, enter the sender account, 16-character App Password, and destination report email.
+4. Select **Save & verify**. SMTP authentication is checked without sending mail.
+5. Select **Send test** to deliver one connection email, or **Send overall report** to send the current snapshot immediately.
+
+The normalized Gmail configuration is stored in `/app/data/gmail.json` with mode `0600`. API and UI status expose only sender/recipient addresses and never return the App Password. Gmail receives weekly reports and the same WARN/CRIT/NUKE and acknowledgement lifecycle notifications as the other configured channels.
+
+Compose sets `DELIVERY_SETTINGS_ADMIN_REQUIRED=true`. Telegram, Google Chat, and Gmail credentials, recipient mappings, test sends, manual overall reports, and schedule changes require an authenticated administrator session. Report dashboards remain visible without signing in.
+
+## Development and verification
+
+Node.js 18 or newer is required for running outside Docker.
+
+```bash
+npm install
+npm start
+```
+
+Run the three standard verification commands before packaging a change:
+
+```bash
+npm run check
+npm test
+docker compose config --quiet
+```
+
+Available commands:
+
+| Command | Purpose |
+|---|---|
+| `npm start` | Start the dashboard/API server |
+| `npm run collect` | Collect one deterministic backlog snapshot |
+| `npm run ci-inventory` | Collect workflow-file presence only |
+| `npm run ci-refresh` | Run the recurring presence worker |
+| `npm run test-health` | Run one strict test-health audit from the command line |
+| `npm run test-health-audit` | Run the manual/daily audit queue worker |
+| `npm run backlog-refresh` | Run the recurring and on-demand backlog worker |
+| `npm run notification-delivery` | Run the Google Chat + Telegram + Gmail schedule poller |
+| `npm run cycle` | Generate both complete reports and optional summaries |
+| `npm run db:migrate` | Apply MariaDB migrations |
+| `npm run db:import` | Import valid JSON history idempotently |
+| `npm run db:init` | Migrate and import |
+| `npm run check` | Parse-check the server, libraries, scripts, and browser JavaScript |
+| `npm test` | Run the deterministic Node test suite |
+
+## Project layout
+
+```text
+backlog-atlas/
+├── compose.yaml                    # Packaged multi-container runtime
+├── Dockerfile                      # Shared Node image for app and workers
+├── server.mjs                      # HTTP server, API routing, static files
+├── config/
+│   └── backlog-policy.json         # Severity, GHOST, repo, and test rules
+├── public/
+│   ├── index.html                  # Dashboard structure and dialogs
+│   ├── styles.css                  # Responsive visual system
+│   └── app.js                      # Client state, rendering, API calls
+├── lib/
+│   ├── github-backlog.mjs          # GitHub backlog/member collector
+│   ├── repository-ownership.mjs    # Token-visible admins and teams
+│   ├── report-core.mjs             # Person aggregation and trends
+│   ├── repo-test-health.mjs        # Strict executed-test audit
+│   ├── repository-audit-schedule.mjs # Daily schedule and durable request queue
+│   ├── ci-inventory.mjs            # Workflow-file presence inventory
+│   ├── summaries.mjs               # Optional LLM/fallback summaries
+│   ├── mariadb*.mjs                # Connection, migrations, report store
+│   ├── snapshot-store.mjs          # Backlog file/DB loading
+│   ├── google-chat-*.mjs           # Webhook formatting and delivery state
+│   ├── priority-reminders.mjs      # Work-window slots and item selection
+│   ├── telegram.mjs                # Bot API storage, formatting, and delivery
+│   ├── gmail.mjs                   # Gmail SMTP storage, formatting, and delivery
+│   └── admin-auth.mjs              # Admin credentials and sessions
+├── scripts/
+│   ├── run-cycle.mjs               # Full two-report orchestrator
+│   ├── backlog-refresh.mjs         # 15-minute/on-demand worker
+│   ├── ci-refresh.mjs              # 5-minute presence worker
+│   ├── collect-test-health.mjs      # One strict audit and persistence
+│   ├── repository-audit-worker.mjs  # Manual/daily strict-audit worker
+│   ├── google-chat-delivery.mjs    # Scheduled multi-channel sender
+│   └── *database*.mjs              # Migration/import entry points
+├── db/migrations/                  # Ordered MariaDB schema migrations
+└── test/                           # Deterministic Node test suite
+```
+
+## Troubleshooting
+
+### The dashboard has no data
+
+Check the token, organization, and worker state:
+
+```bash
+docker compose logs --tail=200 backlog-refresh
+docker compose logs --tail=200 app
+```
+
+Open `/api/backlog/refresh/status`. A failed attempt deliberately keeps the last valid snapshot; a `deferred` state means the GitHub rate-budget guard is waiting for reset.
+
+### A saved token did not trigger a visible refresh
+
+Confirm `backlog-refresh` is running and shares `backlog-data` with `app`. The UI queues the request, but the authenticated worker performs the GitHub scan.
+
+### A repository has a workflow but is not `runs-in-CI`
+
+That can be correct. Workflow presence and executed-test evidence are different. A YAML file or test folder is insufficient; the strict audit needs a matching, non-skipped runner step in the latest default-branch Actions execution. Run a full cycle to refresh that evidence:
+
+```bash
+docker compose --profile tools run --rm runner
+```
+
+### Test health is older than workflow presence
+
+`ci-refresh` updates only the cheap presence inventory. The three-way test-health report changes after `npm run cycle` or the one-shot runner.
+
+### Google Chat, Telegram, or Gmail does not send
+
+- Use the channel's **Send test** button to validate its credentials and destination.
+- Confirm the schedule is armed and the latest backlog is within the configured freshness window.
+- Check `docker compose logs notification-delivery`.
+- For Gmail, confirm 2-Step Verification is enabled and use a Google App Password rather than the normal account password.
+- Look for an existing same-date delivery claim; scheduled delivery intentionally does not retry the same claimed date automatically.
+
+### The Chat dashboard link opens the wrong machine
+
+Set `BACKLOG_DASHBOARD_URL` to a hostname or host IP reachable from recipients' LAN/VPN, then recreate `app` and `notification-delivery`. `localhost` refers to each recipient's own machine.
+
+### Repository owners or teams are unavailable
+
+Ownership is token-visible GitHub evidence. The token needs sufficient organization and repository permission to enumerate teams and direct admin collaborators. Backlog Atlas reports unavailable evidence instead of guessing an owner.
+
+### MariaDB is unhealthy
+
+```bash
+docker compose ps mariadb db-init
+docker compose logs mariadb
+docker compose logs db-init
+```
+
+When `MARIADB_REQUIRED=true`, database failure correctly makes `/api/health` return HTTP 503.
+
+## Design principle
+
+GitHub evidence is the source of truth, deterministic code decides the report, immutable artifacts prove what was decided, MariaDB makes it operational, and the optional model only improves how the result is said.

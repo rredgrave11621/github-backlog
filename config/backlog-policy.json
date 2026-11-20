@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "severity": {
+    "warn": { "minimumAgeDays": 7, "points": 8 },
+    "crit": { "minimumAgeDays": 30, "points": 25 },
+    "nuke": { "minimumAgeDays": 90, "points": 60 }
+  },
+  "ghost": {
+    "multiplier": 1.75,
+    "bots": [
+      "coderabbitai",
+      "coderabbit",
+      "qodo",
+      "qodo-merge-pro",
+      "qodo-pr-agent"
+    ]
+  },
+  "repositories": {
+    "zeroTolerance": {
+      "exactNames": ["itim"],
+      "label": "ZERO tolerance",
+      "multiplier": 2,
+      "minimumSeverity": "crit"
+    },
+    "lenient": {
+      "nameTokens": [
+        "internal",
+        "experimental",
+        "experiments",
+        "sandbox",
+        "playground",
+        "prototype",
+        "lab"
+      ],
+      "label": "Lenient",
+      "multiplier": 0.5
+    }
+  },
+  "testHealth": {
+    "testPathPatterns": [
+      "(^|/)(test|tests|__tests__|spec|specs|e2e|integration)(/|$)",
+      "(^|/)(test_[^/]+|[^/]+_(test|spec))\\.[^/]+$",
+      "(^|/)[^/]+\\.(test|spec)\\.[^/]+$",
+      "(^|/)test\\.[^/]+$",
+      "(^|/)[^/]+Tests?\\.(java|kt|kts|scala|groovy|php|cs|fs|vb)$",
+      "(^|/)[^/]+Tests?\\.(csproj|fsproj|vbproj)$",
+      "(^|/)(molecule|cypress|playwright)(/|$)",
+      "\\.robot$",
+      "\\.tftest\\.hcl$",
+      "\\.bats$"
+    ],
+    "excludedPathPatterns": [
+      "(^|/)(node_modules|vendor|third_party|dist|build|coverage|\\.venv|docs?)(/|$)",
+      "^\\.github/workflows/"
+    ],
+    "testCommandPatterns": [
+      "\\b(npm|pnpm|yarn|bun)\\s+(run\\s+)?test\\b",
+      "\\bpython(3)?\\s+-m\\s+pytest\\b",
+      "\\bpytest\\b",
+      "\\bgo\\s+test\\b",
+      "\\bcargo\\s+test\\b",
+      "\\bdotnet\\s+test\\b",
+      "\\b(mvn|mvnw)\\b[^\\n]*\\btest\\b",
+      "\\b(gradle|gradlew)\\s+test\\b",
+      "\\bmake\\s+(test|check)\\b",
+      "(^|[:;&|]\\s*)tox(\\s+-e\\b|\\s+--|\\s*$)",
+      "\\b(rspec|phpunit|mix\\s+test|flutter\\s+test|ctest)\\b",
+      "\\b(jest|vitest|mocha)\\b",
+      "\\b(playwright\\s+test|cypress\\s+run)\\b",
+      "\\b(terraform\\s+test|helm\\s+unittest)\\b"
+    ],
+    "nonTestCommandPatterns": [
+      "\\btox\\s+-e\\s+(lint|format|docs?|build|typecheck)\\b",
+      "\\b(ruff|eslint|prettier|mypy|golangci-lint|staticcheck)\\b"
+    ],
+    "runnerStepPatterns": [
+      "^(run|execute)\\s+(the\\s+)?tests?(\\s+.*)?$",
+      "^(run|execute)\\s+.*\\btests?\\b",
+      "^(unit|integration|e2e|end[- ]to[- ]end)(\\s+tests?)?(\\s+.*)?$",
+      "^(run\\s+)?tox(\\s+.*)?$",
+      "\\b(pytest|jest|vitest|mocha|rspec|phpunit|go\\s+test|cargo\\s+test|dotnet\\s+test|maven\\s+test|gradle\\s+test)\\b"
+    ]
+  }
+}

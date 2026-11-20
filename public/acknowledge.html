@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Acknowledge reminder · Backlog Atlas</title>
+  <link rel="stylesheet" href="/acknowledge.css">
+</head>
+<body>
+  <main class="ack-shell">
+    <section class="ack-card" aria-live="polite">
+      <p class="eyebrow">BACKLOG ATLAS</p>
+      <h1 id="ackTitle">Checking reminder…</h1>
+      <p id="ackDescription" class="description">Validating the signed acknowledgement link.</p>
+      <dl id="ackDetails" hidden>
+        <div><dt>Owner</dt><dd id="ackOwner"></dd></div>
+        <div><dt>Item</dt><dd id="ackItem"></dd></div>
+        <div><dt>Title</dt><dd id="ackItemTitle"></dd></div>
+      </dl>
+      <div id="ackStatus" class="status" hidden></div>
+      <div class="actions">
+        <a class="secondary" href="/">Open dashboard</a>
+        <button id="ackButton" type="button" disabled>Acknowledge for 24h</button>
+      </div>
+      <p class="note">Acknowledgement pauses this exact CRIT/NUKE action for 24 hours. If it remains unresolved afterward, reminders resume automatically.</p>
+    </section>
+  </main>
+  <script type="module" src="/acknowledge.js"></script>
+</body>
+</html>

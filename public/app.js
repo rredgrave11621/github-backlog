@@ -1,0 +1,2526 @@
+import { readReportCache, sameReport, writeReportCache } from "./report-cache.js";
+import { searchDashboard } from "./dashboard-search.js";
+
+const CI_REFRESH_INTERVAL = 5 * 60 * 1000;
+const BACKLOG_SNAPSHOT_POLL_INTERVAL = 60 * 1000;
+const TEST_HEALTH_AUDIT_POLL_INTERVAL = 15 * 1000;
+const CONTAINER_SCAN_POLL_INTERVAL = 15 * 1000;
+const byId = (id) => document.getElementById(id);
+const one = (selector) => document.querySelector(selector);
+const all = (selector) => [...document.querySelectorAll(selector)];
+const navigationSections = all("[data-nav-section]");
+let activeNavId = null;
+
+function personLoginFromUrl() {
+  const login = new URLSearchParams(window.location.search).get("person")?.trim();
+  return login || null;
+}
+
+function updatePersonUrl(login, mode = "replace") {
+  const url = new URL(window.location.href);
+  if (login) url.searchParams.set("person", login);
+  else url.searchParams.delete("person");
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next === current) return;
+  window.history[mode === "push" ? "pushState" : "replaceState"]({ person: login || null }, "", url);
+}
+
+function emptyData(source = "loading") {
+  return {
+    org: localStorage.getItem("backlog-atlas-org") || "GitHub",
+    source,
+    generatedAt: null,
+    people: [],
+    members: [],
+    membership: { available: false, scope: "unavailable", returned: 0, warning: null },
+    summary: {
+      neglectScore: 0,
+      ghosts: 0,
+      nuke: 0,
+      zeroTolerance: 0,
+      new: 0,
+      newActions: 0,
+      botTouchedWorkItems: 0,
+      botTouchedActions: 0,
+      botTouches: 0,
+      totalActions: 0,
+      uniqueWorkItems: 0
+    }
+  };
+}
+
+const state = {
+  data: emptyData(),
+  testHealth: null,
+  testHealthAudit: {
+    schedule: { enabled: false, time: "02:00", timezone: "Asia/Ho_Chi_Minh", updatedAt: null },
+    request: null,
+    loaded: false
+  },
+  containerSecurity: null,
+  containerScan: {
+    schedule: { enabled: false, time: "03:30", timezone: "Asia/Ho_Chi_Minh", updatedAt: null },
+    request: null,
+    loaded: false
+  },
+  selectedMemberLogin: personLoginFromUrl(),
+  loading: {
+    active: true,
+    title: "Loading collected report",
+    detail: "Reading the newest real GitHub snapshot…"
+  },
+  schedule: {
+    day: "monday",
+    time: "09:00",
+    timezone: "Asia/Ho_Chi_Minh",
+    deliveryArmed: false,
+    priorityRemindersEnabled: false,
+  },
+  googleChat: { webhook: { configured: false, updatedAt: null }, recipients: [], deliveries: [] },
+  telegram: { configured: false, chatId: null, botUsername: null, chatTitle: null, updatedAt: null },
+  gmail: { configured: false, senderEmail: null, recipientEmail: null, updatedAt: null },
+  cacheHydrated: false,
+  reportEtags: { snapshot: null, testHealth: null, containerSecurity: null },
+  testHealthFilter: "all",
+  containerSecurityFilter: "all",
+  repositoryFilter: "all",
+  repositorySort: "name",
+  selectedRepository: null,
+  adminSession: { configured: null, authenticated: false, username: null, deliverySettingsAdminRequired: true },
+  filter: "all",
+  backlogSort: "neglect",
+  search: "",
+  org: localStorage.getItem("backlog-atlas-org") || "",
+  expandedBuckets: new Set(),
+  policy: {
+    version: 1,
+    severity: {
+      warn: { minimumAgeDays: 7, points: 8 },
+      crit: { minimumAgeDays: 30, points: 25 },
+      nuke: { minimumAgeDays: 90, points: 60 }
+    },
+    ghost: { multiplier: 1.75 },
+    repositories: {
+      zeroTolerance: { label: "ZERO tolerance", multiplier: 2 },
+      lenient: { label: "Lenient", multiplier: .5 }
+    }
+  }
+};
+
+function persistReportCache() {
+  writeReportCache(localStorage, {
+    snapshot: state.data,
+    testHealth: state.testHealth,
+    etags: state.reportEtags
+  });
+}
+
+function hydrateReportCache() {
+  const cached = readReportCache(localStorage, { org: state.org });
+  if (!cached) return false;
+  state.data = cached.snapshot;
+  state.testHealth = cached.testHealth;
+  state.org = cached.org;
+  state.reportEtags = cached.etags;
+  state.cacheHydrated = true;
+  state.loading.active = false;
+  localStorage.setItem("backlog-atlas-org", cached.org);
+  render();
+  return true;
+}
+
+const scheduleDayLabels = {
+  monday: "Monday",
+  tuesday: "Tuesday",
+  wednesday: "Wednesday",
+  thursday: "Thursday",
+  friday: "Friday",
+  saturday: "Saturday",
+  sunday: "Sunday"
+};
+
+const fallbackTimezones = [
+  "UTC",
+  "Asia/Ho_Chi_Minh",
+  "Asia/Bangkok",
+  "Asia/Jakarta",
+  "Asia/Kuala_Lumpur",
+  "Asia/Singapore",
+  "Asia/Tokyo",
+  "Asia/Seoul",
+  "Asia/Kolkata",
+  "Australia/Sydney",
+  "Europe/London",
+  "Europe/Paris",
+  "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Los_Angeles"
+];
+
+function populateTimezoneOptions(selectedTimezone, selectId = "scheduleTimezone") {
+  const select = byId(selectId);
+  if (!select) return;
+  let available = fallbackTimezones;
+  try {
+    if (typeof Intl.supportedValuesOf === "function") available = Intl.supportedValuesOf("timeZone");
+  } catch {}
+  const timezones = [...new Set([selectedTimezone, "UTC", ...available].filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right));
+  select.replaceChildren(...timezones.map((timezone) => {
+    const option = document.createElement("option");
+    option.value = timezone;
+    option.textContent = timezone.replaceAll("_", " ");
+    return option;
+  }));
+  select.value = selectedTimezone;
+}
+
+function escapeHtml(value) {
+  return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+}
+
+function initials(name) {
+  return name.replace("@", "").split(/\s|-/).filter(Boolean).slice(0,2).map((word) => word[0]).join("").toUpperCase();
+}
+
+function avatar(person) {
+  if (person.avatarUrl) return `<img class="avatar" src="${escapeHtml(person.avatarUrl)}" alt="" loading="lazy">`;
+  const type = person.id === "unassigned" ? " unassigned" : person.id.startsWith("team-") ? " team" : "";
+  return `<span class="avatar${type}">${person.id === "unassigned" ? "?" : escapeHtml(initials(person.name))}</span>`;
+}
+
+function matchesFilter(item) {
+  if (state.filter === "new") return item.level === "new";
+  if (state.filter === "bot") return ["pull_request", "review"].includes(item.kind) && Number(item.interaction?.botTouches || 0) > 0;
+  if (state.filter === "ghost") return item.ghost;
+  if (state.filter === "nuke") return item.level === "nuke";
+  if (state.filter === "itim") return item.repoPolicy?.tier === "zero";
+  return true;
+}
+
+function botTouches(item) {
+  return ["pull_request", "review"].includes(item.kind) ? Number(item.interaction?.botTouches || 0) : 0;
+}
+
+function sortedItems(items) {
+  return [...items].sort((a, b) => {
+    if (state.backlogSort === "bot") return botTouches(b) - botTouches(a) || b.age - a.age || b.score - a.score;
+    if (state.backlogSort === "oldest") return b.age - a.age || b.score - a.score;
+    return b.score - a.score || b.age - a.age;
+  });
+}
+
+function personBotTouches(person) {
+  return person.items.reduce((sum, item) => sum + botTouches(item), 0);
+}
+
+function visiblePeople() {
+  return state.data.people.map((person) => {
+    const items = sortedItems(person.items.filter((item) => matchesFilter(item)));
+    return { ...person, items };
+  }).filter((person) => person.items.length)
+    .sort((a, b) => {
+      if (state.backlogSort === "bot") return personBotTouches(b) - personBotTouches(a) || b.neglectScore - a.neglectScore;
+      if (state.backlogSort === "oldest") return Math.max(...b.items.map((item) => item.age)) - Math.max(...a.items.map((item) => item.age));
+      return b.neglectScore - a.neglectScore;
+    });
+}
+
+function botDisplayName(login) {
+  const normalized = String(login || "").toLowerCase();
+  if (normalized.includes("coderabbit")) return "CodeRabbit";
+  if (normalized.includes("qodo")) return "Qodo";
+  return String(login || "bot").replace(/\[bot\]$/i, "");
+}
+
+function botEvidence(item) {
+  const touches = botTouches(item);
+  if (!touches) return "";
+  const actors = item.interaction?.botActors || [];
+  const actorText = actors.length
+    ? actors.map((actor) => `${botDisplayName(actor.login)} ×${actor.count}`).join(" · ")
+    : `${botDisplayName(item.interaction?.lastTargetBot?.login)} ×${touches}`;
+  const last = item.interaction?.lastTargetBot;
+  const lastText = last?.at ? ` · last ${String(last.kind || "comment").replace("_", " ")} ${relativeTime(last.at)}` : "";
+  return `<span class="bot-evidence">${escapeHtml(actorText + lastText)}</span>`;
+}
+
+function severityBadge(level) {
+  const label = { new: "NEW · GRACE", warn: "WARN", crit: "CRIT", nuke: "NUKE" }[level] || String(level || "").toUpperCase();
+  return `<span class="flag severity ${escapeHtml(level)}">${escapeHtml(label)}</span>`;
+}
+
+function escalationEvidence(item) {
+  const warnAt = state.policy.severity.warn.minimumAgeDays;
+  const critAt = state.policy.severity.crit.minimumAgeDays;
+  const nukeAt = state.policy.severity.nuke.minimumAgeDays;
+  if (item.level === "new") {
+    const target = item.repoPolicy?.tier === "zero" ? "CRIT" : "WARN";
+    return `next ${target} in ${Math.max(0, warnAt - item.age)}d`;
+  }
+  if (item.level === "warn") return `next CRIT in ${Math.max(0, critAt - item.age)}d`;
+  if (item.level === "crit") return `next NUKE in ${Math.max(0, nukeAt - item.age)}d`;
+  return "maximum severity reached";
+}
+
+function workItem(item) {
+  const flags = [
+    severityBadge(item.level),
+    item.ghost ? `<span class="flag ghost">GHOST</span>` : "",
+    botTouches(item) ? `<span class="flag bot">BOT ×${botTouches(item)}</span>` : "",
+    item.repoPolicy?.tier === "zero" ? `<span class="flag itim">ITIM · ZERO</span>` : "",
+    item.repoPolicy?.tier === "lenient" ? `<span class="flag">LENIENT ×.5</span>` : ""
+  ].join("");
+  const base = state.policy.severity[item.level]?.points || 0;
+  const factors = [
+    `${base} base`,
+    item.ghost ? `× ${state.policy.ghost.multiplier} GHOST` : "",
+    item.repoPolicy?.tier === "zero" ? `× ${item.repoPolicy.multiplier} ZERO` : "",
+    item.repoPolicy?.tier === "lenient" ? `× ${item.repoPolicy.multiplier} LENIENT` : ""
+  ].filter(Boolean);
+  const formula = item.level === "new"
+    ? `Grace window · ${String(item.ageBasis || "created").replaceAll("_", " ")} · 0 points · ${escalationEvidence(item)}`
+    : `${factors.join(" ")} = ${item.score} · ${escalationEvidence(item)}`;
+  return `<a class="work-item ${item.level}" href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">
+    <span class="work-ref">${escapeHtml(item.repository)}#${item.number}</span>
+    <b class="age-badge ${item.level}">${item.age}d</b>
+    <span class="work-title">${escapeHtml(item.title)}</span>
+    <span class="work-flags">${flags}<i class="item-score">${item.score ? `+${item.score}` : "0"} pts</i></span>
+    ${botEvidence(item)}
+    <span class="score-formula">${escapeHtml(formula)}</span>
+  </a>`;
+}
+
+const bucketInfo = {
+  issue: "Assigned issues",
+  pull_request: "Authored PRs",
+  review: "Review requests"
+};
+
+function bucket(person, kind) {
+  const items = person.items.filter((item) => item.kind === kind);
+  if (!items.length) return `<div class="bucket empty"><span>Nothing stale. Miracles happen.</span></div>`;
+  const expandKey = `${person.id}:${kind}`;
+  const expanded = state.expandedBuckets.has(expandKey);
+  const visible = expanded ? items : items.slice(0, 2);
+  return `<div class="bucket"><span class="bucket-count">${bucketInfo[kind]} · ${items.length}</span>
+    ${visible.map(workItem).join("")}
+    ${items.length > 2 ? `<button class="more-items" data-expand-key="${escapeHtml(expandKey)}">${expanded ? "Collapse" : `Show ${items.length - 2} more`}</button>` : ""}
+  </div>`;
+}
+
+function renderPolicy() {
+  const policy = state.policy;
+  byId("policyTitle").textContent = `Scoring policy · v${policy.version}`;
+  for (const level of ["warn", "crit", "nuke"]) {
+    const rule = policy.severity[level];
+    byId(`${level}RuleValue`).textContent = `${rule.minimumAgeDays}d · ${rule.points} pts`;
+  }
+  byId("ghostRuleValue").textContent = `×${policy.ghost.multiplier}`;
+  byId("zeroRuleLabel").textContent = policy.repositories.zeroTolerance.label;
+  byId("zeroRuleValue").textContent = `×${policy.repositories.zeroTolerance.multiplier}`;
+  byId("lenientRuleLabel").textContent = policy.repositories.lenient.label;
+  byId("lenientRuleValue").textContent = `×${policy.repositories.lenient.multiplier}`;
+}
+
+function evidenceList(values, emptyLabel, limit = 3) {
+  if (!values.length) return `<span class="evidence-empty">${escapeHtml(emptyLabel)}</span>`;
+  const visible = values.slice(0, limit);
+  const overflow = values.length - visible.length;
+  return `${visible.map((value) => `<code>${escapeHtml(value)}</code>`).join("<br>")}${overflow ? `<small>+${overflow} more</small>` : ""}`;
+}
+
+function testSuiteLabel(repo) {
+  const suites = repo.tests.suites || {};
+  const labels = [
+    ["unit-style", "unit-style"],
+    ["integration", "integration"],
+    ["end-to-end", "e2e"],
+    ["other", "other"]
+  ].filter(([key]) => suites[key] > 0).map(([key, label]) => `${label} ${suites[key]}`);
+  return labels.join(" · ") || "No matched test files";
+}
+
+function classificationLabel(value) {
+  return {
+    "runs-in-CI": "RUNS IN CI",
+    "present-but-not-running": "TESTS NOT RUNNING",
+    "no-tests": "NO TESTS"
+  }[value] || value;
+}
+
+function renderTestHealth() {
+  renderTestHealthAuditStatus();
+  const report = state.testHealth;
+  byId("ciInventoryEmpty").hidden = Boolean(report);
+  byId("ciInventoryMetrics").hidden = !report;
+  byId("ciInventoryTableWrap").hidden = !report;
+  if (!report) {
+    byId("ciInventoryGenerated").textContent = "Waiting for the first test-health audit";
+    byId("ciInventoryRows").innerHTML = "";
+    return;
+  }
+  const summary = report.summary;
+  byId("ciInventoryGenerated").textContent = `Collected ${relativeTime(report.generatedAt)} · files + CI commands + runner steps`;
+  byId("testRepoCount").textContent = summary.repositories;
+  byId("ciRunsInCiCount").textContent = summary.runsInCi;
+  byId("ciTestsNotRunningCount").textContent = summary.presentButNotRunning;
+  byId("ciNoTestsCount").textContent = summary.noTests;
+  const coverage = summary.repositories ? Math.round((summary.runsInCi / summary.repositories) * 100) : 0;
+  byId("ciCoveragePercent").textContent = `${coverage}%`;
+  const repositories = report.repositories.filter((repo) => {
+    if (state.testHealthFilter === "all") return true;
+    return repo.classification === state.testHealthFilter;
+  });
+  byId("ciInventoryRows").innerHTML = repositories.map((repo) => {
+    const configPaths = (repo.ci.configs || []).map((config) => config.path);
+    const commandLines = (repo.ci.commandEvidence || []).map((entry) => `${entry.path}:${entry.line} · ${entry.text}`);
+    const executions = (repo.ci.executionEvidence || []).map((entry) => `${entry.job} › ${entry.step} · ${entry.stepConclusion}`);
+    const testPaths = repo.tests.files || [];
+    const wiring = commandLines.length
+      ? evidenceList(commandLines, "No test command detected", 2)
+      : evidenceList(configPaths, repo.ci.configured ? "CI exists; no test command detected" : "No recognized CI configuration", 2);
+    const reasons = (repo.reasons || []).join(" ") || (repo.classification === "runs-in-CI" ? "A non-skipped test step was observed in the latest default-branch run." : "Deterministic classification complete.");
+    return `<tr>
+      <td><a href="${escapeHtml(repo.url || `https://github.com/${repo.repository}`)}" target="_blank" rel="noreferrer">${escapeHtml(repo.repository)}</a></td>
+      <td><span class="health-state ${escapeHtml(repo.classification)}">${escapeHtml(classificationLabel(repo.classification))}</span></td>
+      <td class="health-evidence"><strong>${repo.tests.fileCount} files</strong><small>${escapeHtml(testSuiteLabel(repo))}</small>${evidenceList(testPaths, "No test files matched", 2)}</td>
+      <td class="health-evidence"><strong>${repo.ci.testCommandDetected ? "Inline test command" : repo.ci.executedInCi ? "Runner test step" : repo.ci.configured ? "Workflow, no test command" : "No CI config"}</strong>${wiring}</td>
+      <td class="health-evidence"><strong>${repo.ci.executedInCi ? "Executed" : "Not observed"}</strong>${evidenceList(executions, "No matching non-skipped runner step", 2)}</td>
+      <td class="health-reason">${escapeHtml(reasons)}</td>
+    </tr>`;
+  }).join("");
+}
+
+function renderTestHealthAuditStatus({ syncEditor = false } = {}) {
+  const audit = state.testHealthAudit;
+  const request = audit.request;
+  const status = request?.status || "idle";
+  const statusLabel = byId("testHealthAuditStatus");
+  const progressLabel = byId("testHealthAuditProgress");
+  const dot = byId("testHealthAuditDot");
+  if (!statusLabel || !progressLabel || !dot) return;
+  dot.className = `audit-state-dot ${status === "pending" || status === "running" ? "running" : status}`;
+  if (!audit.loaded) {
+    statusLabel.textContent = "Audit scheduler loading…";
+    progressLabel.textContent = "Reading schedule and the latest audit request.";
+  } else if (status === "pending") {
+    statusLabel.textContent = "Audit queued";
+    progressLabel.textContent = "A worker will begin the strict repository scan shortly.";
+  } else if (status === "running") {
+    const progress = request.progress?.total
+      ? ` · ${request.progress.current}/${request.progress.total} repositories`
+      : "";
+    statusLabel.textContent = `Audit running${progress}`;
+    progressLabel.textContent = `Started ${relativeTime(request.startedAt)} · the last valid report stays visible.`;
+  } else if (status === "failed") {
+    statusLabel.textContent = "Latest audit failed; previous report preserved";
+    progressLabel.textContent = request.error || "Review the worker log and retry.";
+  } else if (status === "completed") {
+    statusLabel.textContent = `Latest audit completed ${relativeTime(request.completedAt)}`;
+    progressLabel.textContent = request.source === "scheduled" ? "Completed by the daily schedule." : "Completed from a manual request.";
+  } else {
+    statusLabel.textContent = "Ready for a strict test-health audit";
+    progressLabel.textContent = "Checks test files, workflow wiring, and observed runner steps.";
+  }
+  if (syncEditor) {
+    byId("testHealthAuditEnabled").checked = Boolean(audit.schedule.enabled);
+    byId("testHealthAuditTime").value = audit.schedule.time;
+    populateTimezoneOptions(audit.schedule.timezone, "testHealthAuditTimezone");
+  }
+  applyTestHealthAuditAccess();
+}
+
+function applyTestHealthAuditAccess() {
+  const locked = !state.adminSession.authenticated;
+  const running = ["pending", "running"].includes(state.testHealthAudit.request?.status);
+  for (const id of ["testHealthAuditEnabled", "testHealthAuditTime", "testHealthAuditTimezone", "saveTestHealthAuditSchedule"]) {
+    const control = byId(id);
+    if (control) control.disabled = locked;
+  }
+  const run = byId("runTestHealthAudit");
+  if (run) {
+    run.disabled = locked || running;
+    run.textContent = running ? "Audit in progress…" : "Run audit now";
+    run.title = locked ? "Administrator sign-in is required to run an organization-wide audit." : "";
+  }
+}
+
+const containerRiskOrder = { unknown: 0, clean: 1, low: 2, moderate: 3, high: 4, critical: 5, failed: 6 };
+
+function containerRiskLabel(risk) {
+  return {
+    critical: "CRITICAL",
+    high: "HIGH",
+    moderate: "MEDIUM",
+    low: "LOW",
+    clean: "CLEAN",
+    failed: "SCAN FAILED",
+    unknown: "NOT SCANNED"
+  }[risk] || String(risk || "unknown").toUpperCase();
+}
+
+function containerRiskBadge(risk = "unknown", title = "") {
+  return `<span class="repo-security ${escapeHtml(risk)}"${title ? ` title="${escapeHtml(title)}"` : ""}>${escapeHtml(containerRiskLabel(risk))}</span>`;
+}
+
+function renderContainerSecurity() {
+  renderContainerScanStatus();
+  const report = state.containerSecurity;
+  byId("containerSecurityEmpty").hidden = Boolean(report);
+  byId("containerSecurityMetrics").hidden = !report;
+  byId("containerSecurityTableWrap").hidden = !report;
+  if (!report) {
+    byId("containerSecurityGenerated").textContent = "Waiting for the first Trivy scan";
+    byId("containerSecurityRows").innerHTML = "";
+    return;
+  }
+  const summary = report.summary || {};
+  const packageSelect = byId("containerScanPackage");
+  if (packageSelect) {
+    const selected = packageSelect.value;
+    const packageNames = [...new Set((report.images || []).map((image) => image.packageName).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b));
+    packageSelect.innerHTML = `<option value="">All GHCR packages</option>${packageNames
+      .map((packageName) => `<option value="${escapeHtml(packageName)}">${escapeHtml(packageName)}</option>`).join("")}`;
+    if (packageNames.includes(selected)) packageSelect.value = selected;
+  }
+  byId("containerSecurityGenerated").textContent = `Scanned ${relativeTime(report.generatedAt)} · Trivy ${report.trivyVersion || "version unavailable"} · ${report.platform || "platform unavailable"}`;
+  byId("containerPackageCount").textContent = summary.packages || 0;
+  byId("containerScannedCount").textContent = summary.scanned || 0;
+  byId("containerCriticalCount").textContent = summary.critical || 0;
+  byId("containerHighCount").textContent = summary.high || 0;
+  byId("containerCleanCount").textContent = summary.clean || 0;
+  byId("containerFailedCount").textContent = summary.failed || 0;
+  const images = (report.images || []).filter((image) => state.containerSecurityFilter === "all" || image.risk === state.containerSecurityFilter);
+  byId("containerSecurityRows").innerHTML = images.map((image) => {
+    const packageName = image.packageName || "unknown";
+    const tags = (image.tags || []).slice(0, 3).join(", ") || "untagged";
+    const hiddenTags = Math.max(0, (image.tags || []).length - 3);
+    const digest = String(image.digest || "unknown");
+    const error = image.error ? String(image.error).slice(0, 500) : "";
+    const criticalCount = Number(image.counts?.CRITICAL || 0);
+    const highCount = Number(image.counts?.HIGH || 0);
+    const fixableCount = Number(image.fixableCount || 0);
+    const packageCell = image.packageUrl
+      ? `<a href="${escapeHtml(image.packageUrl)}" target="_blank" rel="noreferrer">${escapeHtml(packageName)}</a>`
+      : `<strong>${escapeHtml(packageName)}</strong>`;
+    return `<tr>
+      <td class="security-package">${packageCell}${error ? `<small title="${escapeHtml(error)}">${escapeHtml(error)}</small>` : ""}</td>
+      <td>${image.repository ? escapeHtml(image.repository) : "—"}</td>
+      <td class="security-tags">${escapeHtml(tags)}${hiddenTags ? ` +${hiddenTags}` : ""}</td>
+      <td><code title="${escapeHtml(digest)}">${escapeHtml(digest.slice(0, 19))}${digest.length > 19 ? "…" : ""}</code></td>
+      <td class="security-count critical${criticalCount ? "" : " zero"}">${criticalCount.toLocaleString()}</td>
+      <td class="security-count high${highCount ? "" : " zero"}">${highCount.toLocaleString()}</td>
+      <td class="security-count fixable${fixableCount ? "" : " zero"}">${fixableCount.toLocaleString()}</td>
+      <td>${containerRiskBadge(image.risk, error)}</td>
+    </tr>`;
+  }).join("");
+}
+
+function renderContainerScanStatus({ syncEditor = false } = {}) {
+  const scan = state.containerScan;
+  const request = scan.request;
+  const status = request?.status || "idle";
+  const statusLabel = byId("containerScanStatus");
+  const progressLabel = byId("containerScanProgress");
+  const dot = byId("containerScanDot");
+  if (!statusLabel || !progressLabel || !dot) return;
+  dot.className = `audit-state-dot ${status === "pending" || status === "running" ? "running" : status}`;
+  if (!scan.loaded) {
+    statusLabel.textContent = "Container scanner loading…";
+    progressLabel.textContent = "Reading schedule and latest scan request.";
+  } else if (status === "pending") {
+    statusLabel.textContent = request.packageName ? `${request.packageName} scan queued` : "GHCR scan queued";
+    progressLabel.textContent = request.packageName ? "Only this package will be scanned." : "The Trivy worker will begin shortly.";
+  } else if (status === "running") {
+    const progress = request.progress?.total === 0 || request.progress?.total
+      ? ` · ${request.progress.current}/${request.progress.total} images`
+      : "";
+    statusLabel.textContent = `${request.packageName || "GHCR"} scan running${progress}`;
+    progressLabel.textContent = `Started ${relativeTime(request.startedAt)} · results appear here after each image finishes.`;
+  } else if (status === "failed") {
+    statusLabel.textContent = "Latest GHCR scan failed; previous report preserved";
+    progressLabel.textContent = request.error || "Check the Trivy worker log and GitHub package permissions.";
+  } else if (status === "completed") {
+    statusLabel.textContent = `Latest ${request.packageName || "GHCR"} scan completed ${relativeTime(request.completedAt)}`;
+    progressLabel.textContent = request.packageName
+      ? `Updated only ${request.packageName}; other package results were preserved.`
+      : (request.source === "scheduled" ? "Completed by the daily schedule." : "Completed from an on-demand request.");
+  } else {
+    statusLabel.textContent = "Ready to scan GHCR images";
+    progressLabel.textContent = "Scans the newest tagged digest in each organization container package.";
+  }
+  if (syncEditor) {
+    byId("containerScanEnabled").checked = Boolean(scan.schedule.enabled);
+    byId("containerScanTime").value = scan.schedule.time;
+    populateTimezoneOptions(scan.schedule.timezone, "containerScanTimezone");
+  }
+  applyContainerScanAccess();
+}
+
+function applyContainerScanAccess() {
+  const locked = !state.adminSession.authenticated;
+  const running = ["pending", "running"].includes(state.containerScan.request?.status);
+  for (const id of ["containerScanEnabled", "containerScanTime", "containerScanTimezone", "containerScanPackage", "saveContainerScanSchedule"]) {
+    const control = byId(id);
+    if (control) control.disabled = locked;
+  }
+  const run = byId("runContainerScan");
+  if (run) {
+    run.disabled = locked || running;
+    const packageName = byId("containerScanPackage")?.value;
+    run.textContent = running ? "Scan in progress…" : (packageName ? "Scan selected package" : "Scan all GHCR");
+    run.title = locked ? "Administrator sign-in is required to scan organization container packages." : "";
+  }
+}
+
+function renderMembers() {
+  const inventory = state.data.membership;
+  const allMembers = state.data.members || [];
+  const activeMembers = allMembers.filter((member) => member.activity?.status !== "inactive");
+  const inactiveHidden = allMembers.length - activeMembers.length;
+  const members = activeMembers;
+  const backlogByLogin = new Map(
+    state.data.people
+      .filter((person) => person.login)
+      .map((person) => [person.login.toLowerCase(), person])
+  );
+  const withBacklog = activeMembers.filter((member) => (backlogByLogin.get(member.login.toLowerCase())?.items.length || 0) > 0).length;
+
+  byId("membersGrid").hidden = members.length === 0;
+  byId("membersEmpty").hidden = members.length !== 0;
+  byId("memberInventoryStatus").title = inventory?.warning || "";
+  if (state.data.source === "loading") {
+    byId("memberInventoryStatus").textContent = "Loading member inventory…";
+  } else if (!inventory) {
+    byId("memberInventoryStatus").textContent = "Not included in this older snapshot";
+  } else if (inventory.available) {
+    byId("memberInventoryStatus").textContent = inventory.activity
+      ? `${activeMembers.length} shown · ${inactiveHidden} inactive hidden · ${withBacklog} with open actions`
+      : `${allMembers.length} token-visible members · ${withBacklog} with open actions`;
+    byId("memberInventoryStatus").title = inventory.activity
+      ? `Inactive means no observed ${state.data.org} commits, issues, pull requests, reviews, or collected human comments during the last ${inventory.activity.windowDays || 365} days. Unknown activity remains visible.`
+      : inventory?.warning || "";
+  } else {
+    byId("memberInventoryStatus").textContent = "Member inventory unavailable";
+  }
+
+  const empty = byId("membersEmpty");
+  if (!members.length) {
+    empty.querySelector("strong").textContent = inventory?.available
+      ? inactiveHidden
+        ? "No recently active members to show."
+        : "GitHub returned no visible members."
+      : "No member inventory in this snapshot yet.";
+    empty.querySelector("span").textContent = inactiveHidden
+      ? `${inactiveHidden} member${inactiveHidden === 1 ? " is" : "s are"} temporarily hidden after a year without observed organization activity.`
+      : inventory?.warning || "Refresh the backlog once to collect members visible to the GitHub token.";
+  }
+
+  byId("membersGrid").innerHTML = members.map((member) => {
+    const backlog = backlogByLogin.get(member.login.toLowerCase());
+    const actions = backlog?.items.length || 0;
+    const newActions = backlog?.items.filter((item) => item.level === "new").length || 0;
+    const score = backlog?.neglectScore || 0;
+    const selected = state.selectedMemberLogin?.toLowerCase() === member.login.toLowerCase();
+    const activityTitle = member.activity?.lastActivityAt ? `Last observed org activity ${relativeTime(member.activity.lastActivityAt)}` : member.activity?.status === "unknown" ? "Activity unavailable; member kept visible" : "No recent activity date available";
+    return `<button type="button" class="member-card ${actions ? "has-backlog" : "clear"} ${selected ? "selected" : ""}" data-member-login="${escapeHtml(member.login)}" aria-expanded="${selected}" title="${escapeHtml(activityTitle)}">
+      <img class="avatar" src="${escapeHtml(member.avatarUrl)}" alt="" loading="lazy">
+      <span class="member-identity"><strong>@${escapeHtml(member.login)}</strong><small>${actions ? `${actions} open action${actions === 1 ? "" : "s"}${newActions ? ` · ${newActions} NEW` : ""}` : "No open actions"}</small></span>
+      <span class="member-score"><b>${score}</b><small>points</small></span>
+    </button>`;
+  }).join("");
+  renderMemberDetail();
+}
+
+function renderMemberDetail() {
+  const detail = byId("memberDetail");
+  const login = state.selectedMemberLogin;
+  const member = (state.data.members || []).find((entry) => entry.login.toLowerCase() === login?.toLowerCase());
+  const person = state.data.people.find((entry) => entry.login?.toLowerCase() === login?.toLowerCase());
+  if (!member && !person) {
+    detail.hidden = true;
+    if (byId("memberDetailDialog").open) byId("memberDetailDialog").close();
+    return false;
+  }
+
+  const subjectLogin = member?.login || person.login;
+  const subject = {
+    id: person?.id || subjectLogin,
+    name: member?.name || person?.name || subjectLogin,
+    avatarUrl: member?.avatarUrl || person?.avatarUrl || ""
+  };
+  const items = person?.items || [];
+  const score = person?.neglectScore || 0;
+  const oldest = items.length ? Math.max(...items.map((item) => item.age)) : null;
+  const ghosts = items.filter((item) => item.ghost).length;
+  const newActions = items.filter((item) => item.level === "new").length;
+  byId("memberDetailPerson").innerHTML = `
+    ${avatar(subject)}
+    <span><strong>@${escapeHtml(subjectLogin)}</strong><small>${escapeHtml(state.data.org)} member · internal dashboard</small></span>`;
+  byId("memberDetailSummary").textContent = items.length
+    ? `${subjectLogin} owns ${items.length} open action${items.length === 1 ? "" : "s"}, including ${newActions} NEW in the 7-day grace window, totaling ${score} neglect points. Every item below comes from the deterministic GitHub snapshot.`
+    : `${subjectLogin} has no tracked assigned issues, authored pull requests, or unanswered review requests in the current snapshot.`;
+  byId("memberDetailScore").textContent = score;
+  byId("memberDetailActions").textContent = items.length;
+  byId("memberDetailOldest").textContent = oldest === null ? "—" : `${oldest}d`;
+  byId("memberDetailGhosts").textContent = ghosts;
+  byId("memberDetailBuckets").innerHTML = ["issue", "pull_request", "review"].map((kind) => {
+    const matching = items.filter((item) => item.kind === kind);
+    return `<section class="member-detail-bucket">
+      <strong>${bucketInfo[kind]} · ${matching.length}</strong>
+      ${matching.length ? matching.map(workItem).join("") : `<div class="member-detail-empty">No tracked actions in this bucket.</div>`}
+    </section>`;
+  }).join("");
+  detail.hidden = false;
+  const dialog = byId("memberDetailDialog");
+  if (!dialog.open) dialog.showModal();
+  return true;
+}
+
+function selectMember(login, { historyMode = "replace" } = {}) {
+  state.selectedMemberLogin = String(login || "").trim() || null;
+  updatePersonUrl(state.selectedMemberLogin, historyMode);
+  renderMembers();
+}
+
+const severityOrder = { new: 0, warn: 1, crit: 2, nuke: 3 };
+const testHealthOrder = { "no-tests": 3, "present-but-not-running": 2, "runs-in-CI": 1 };
+
+function repositoryInventory() {
+  const healthRepositories = state.testHealth?.org?.toLowerCase() === state.data.org?.toLowerCase()
+    ? state.testHealth.repositories || []
+    : [];
+  const healthByRepository = new Map(healthRepositories.map((repo) => [repo.repository.toLowerCase(), repo]));
+  const securityImages = state.containerSecurity?.org?.toLowerCase() === state.data.org?.toLowerCase()
+    ? state.containerSecurity.images || []
+    : [];
+  const actionsByRepository = new Map();
+  for (const person of state.data.people || []) {
+    for (const item of person.items || []) {
+      const key = item.repository.toLowerCase();
+      if (!actionsByRepository.has(key)) actionsByRepository.set(key, []);
+      actionsByRepository.get(key).push({ ...item, owner: person.name, ownerLogin: person.login });
+    }
+  }
+
+  return (state.data.repositories || []).map((repository) => {
+    const actions = actionsByRepository.get(repository.fullName.toLowerCase()) || [];
+    const uniqueItems = [...new Map(actions.map((item) => [`${item.repository}#${item.number}`, item])).values()];
+    const health = healthByRepository.get(repository.fullName.toLowerCase()) || null;
+    const repositorySecurityImages = securityImages.filter((image) =>
+      image.repository?.toLowerCase() === repository.fullName.toLowerCase()
+      || (!image.repository && image.packageName?.toLowerCase() === repository.name.toLowerCase()));
+    const security = repositorySecurityImages.reduce((worst, image) =>
+      containerRiskOrder[image.risk] > containerRiskOrder[worst?.risk || "unknown"] ? image : worst, null);
+    return {
+      ...repository,
+      actions,
+      uniqueItems,
+      actionCount: actions.length,
+      workItemCount: uniqueItems.length,
+      neglectScore: actions.reduce((sum, item) => sum + Number(item.score || 0), 0),
+      worstLevel: uniqueItems.reduce((worst, item) => severityOrder[item.level] > severityOrder[worst] ? item.level : worst, "new"),
+      health,
+      security,
+      securityImages: repositorySecurityImages
+    };
+  });
+}
+
+function closeSearch({ clear = false } = {}) {
+  const input = byId("searchInput");
+  const results = byId("searchResults");
+  if (clear) {
+    input.value = "";
+    state.search = "";
+  }
+  results.hidden = true;
+  input.setAttribute("aria-expanded", "false");
+}
+
+function renderSearchResults() {
+  const input = byId("searchInput");
+  const panel = byId("searchResults");
+  const query = state.search.trim();
+  if (!query) {
+    closeSearch();
+    return;
+  }
+
+  const results = searchDashboard({
+    members: state.data.members || [],
+    people: state.data.people || [],
+    repositories: repositoryInventory()
+  }, query);
+  const group = (label, entries) => entries.length
+    ? `<section class="search-result-group"><span class="search-result-label">${label}</span>${entries.join("")}</section>`
+    : "";
+  const people = results.people.map((person) => `
+    <button type="button" class="search-result" data-search-person="${escapeHtml(person.login)}">
+      <span class="search-result-icon">${escapeHtml(initials(person.login))}</span>
+      <span class="search-result-copy"><strong>@${escapeHtml(person.login)}</strong><small>${escapeHtml(person.name)} · ${person.actionCount} open action${person.actionCount === 1 ? "" : "s"}</small></span>
+      <span class="search-result-meta">${person.neglectScore} pts</span>
+    </button>`);
+  const repositories = results.repositories.map((repository) => `
+    <button type="button" class="search-result" data-search-repository="${escapeHtml(repository.fullName)}">
+      <span class="search-result-icon">▦</span>
+      <span class="search-result-copy"><strong>${escapeHtml(repository.name || repository.fullName)}</strong><small>${escapeHtml(repository.fullName)} · ${escapeHtml(repository.language || "language unknown")}</small></span>
+      <span class="search-result-meta">${repository.workItemCount || 0} items</span>
+    </button>`);
+  const items = results.items.map((item) => `
+    <a class="search-result" data-search-item href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">
+      <span class="search-result-icon item">${escapeHtml(String(item.level || "item").slice(0, 1).toUpperCase())}</span>
+      <span class="search-result-copy"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.repository)}#${escapeHtml(item.number)} · ${escapeHtml(item.owners.map((owner) => `@${owner}`).join(", ") || "unowned")}</small></span>
+      <span class="search-result-meta">${item.age}d · ${item.score} pts ↗</span>
+    </a>`);
+
+  panel.innerHTML = `
+    <div class="search-results-head"><strong>Search results</strong><span>${results.total} match${results.total === 1 ? "" : "es"}</span></div>
+    ${results.total
+      ? group("People", people) + group("Repositories", repositories) + group("Open work", items)
+      : `<div class="search-result-empty"><strong>No matches found</strong><span>Try a GitHub login, repository, item number, or title.</span></div>`}`;
+  panel.hidden = false;
+  input.setAttribute("aria-expanded", "true");
+}
+
+function openRepositoryDetail(fullName) {
+  state.selectedRepository = fullName;
+  renderRepositories();
+  const dialog = byId("repositoryDetailDialog");
+  if (!dialog.open) dialog.showModal();
+}
+
+function repositoryStatus(repo) {
+  if (repo.disabled) return "Disabled";
+  if (repo.archived) return "Archived";
+  if (repo.fork) return "Fork";
+  return "Active";
+}
+
+function repositoryPolicyLabel(repo) {
+  if (repo.policy?.tier === "zero") return "ZERO tolerance";
+  if (repo.policy?.tier === "lenient") return "Lenient";
+  return "Standard";
+}
+
+function repositoryAdminLabel(repo) {
+  const admin = repo.ownership?.admin;
+  if (!admin) return "Pending";
+  if (admin.status === "single") return `@${admin.candidates[0].login}`;
+  if (admin.status === "multiple") return `${admin.candidates.length} admins`;
+  if (admin.status === "none") return "No repo admin";
+  return "Admin unavailable";
+}
+
+function repositoryTeamLabel(repo) {
+  const teams = repo.ownership?.teams;
+  if (!teams) return "Refresh to collect ownership";
+  if (teams.teams.length) {
+    const primary = teams.teams[0].name || teams.teams[0].slug;
+    return teams.teams.length > 1 ? `${primary} +${teams.teams.length - 1}` : primary;
+  }
+  return teams.status === "none" ? "No visible team" : "Teams unavailable";
+}
+
+function repositoryOwnershipCell(repo) {
+  const stateClass = repo.ownership?.admin?.status || "pending";
+  return `<span class="repo-ownership ${escapeHtml(stateClass)}"><strong>${escapeHtml(repositoryAdminLabel(repo))}</strong><small>${escapeHtml(repositoryTeamLabel(repo))}</small></span>`;
+}
+
+function repositoryOwnershipDetail(repo) {
+  const ownership = repo.ownership;
+  if (!ownership) {
+    return `<section class="repository-ownership-detail"><strong>GitHub access ownership</strong><p>Pending ownership refresh.</p><small>This snapshot predates repository admin and team collection.</small></section>`;
+  }
+  const admins = ownership.admin.candidates || [];
+  const teams = ownership.teams.teams || [];
+  const adminText = admins.length
+    ? admins.map((entry) => `@${entry.login}`).join(" · ")
+    : ownership.admin.status === "none"
+      ? "No direct admin candidate returned"
+      : ownership.admin.failure?.message || "Admin evidence unavailable";
+  const teamText = teams.length
+    ? teams.map((entry) => `${entry.name || entry.slug} (${entry.permission})`).join(" · ")
+    : ownership.teams.status === "none"
+      ? "No visible team assignment"
+      : "Team evidence unavailable";
+  const completeness = ownership.teams.evidenceComplete
+    ? "All token-visible team mappings were collected."
+    : "Team evidence is partial; known mappings are shown.";
+  return `<section class="repository-ownership-detail"><strong>GitHub access ownership</strong><p><b>Repo admin:</b> ${escapeHtml(adminText)}</p><p><b>Teams:</b> ${escapeHtml(teamText)}</p><small>${escapeHtml(completeness)} Access is evidence, not an inferred business owner.</small></section>`;
+}
+
+function visibleRepositories() {
+  return repositoryInventory().filter((repo) => {
+    if (state.repositoryFilter === "active" && (repo.archived || repo.disabled)) return false;
+    if (state.repositoryFilter === "attention" && repo.workItemCount === 0) return false;
+    if (state.repositoryFilter === "archived" && !repo.archived) return false;
+    return true;
+  }).sort((a, b) => {
+    if (state.repositorySort === "neglect") return b.neglectScore - a.neglectScore || b.workItemCount - a.workItemCount || a.fullName.localeCompare(b.fullName);
+    if (state.repositorySort === "work") return b.workItemCount - a.workItemCount || b.neglectScore - a.neglectScore || a.fullName.localeCompare(b.fullName);
+    if (state.repositorySort === "tests") return (testHealthOrder[b.health?.classification] || 0) - (testHealthOrder[a.health?.classification] || 0) || a.fullName.localeCompare(b.fullName);
+    if (state.repositorySort === "security") return containerRiskOrder[b.security?.risk || "unknown"] - containerRiskOrder[a.security?.risk || "unknown"] || a.fullName.localeCompare(b.fullName);
+    return a.fullName.localeCompare(b.fullName);
+  });
+}
+
+function repositoryHealthBadge(repo) {
+  if (!repo.health) return `<span class="repo-health unknown">Pending audit</span>`;
+  return `<span class="repo-health ${escapeHtml(repo.health.classification)}">${escapeHtml(classificationLabel(repo.health.classification))}</span>`;
+}
+
+function repositorySecurityBadge(repo) {
+  if (!repo.security) return containerRiskBadge("unknown", "No scanned GHCR package was deterministically linked to this repository.");
+  const count = repo.securityImages.length;
+  const title = `${count} linked image${count === 1 ? "" : "s"}; worst result ${containerRiskLabel(repo.security.risk)}.`;
+  return containerRiskBadge(repo.security.risk, title);
+}
+
+function renderRepositoryDetail(repositories) {
+  const detail = byId("repositoryDetail");
+  const repo = repositories.find((entry) => entry.fullName === state.selectedRepository)
+    || repositoryInventory().find((entry) => entry.fullName === state.selectedRepository);
+  if (!repo) {
+    detail.hidden = true;
+    detail.innerHTML = "";
+    if (byId("repositoryDetailDialog").open) byId("repositoryDetailDialog").close();
+    return;
+  }
+  const health = repo.health;
+  const items = [...repo.uniqueItems].sort((a, b) => b.score - a.score || b.age - a.age);
+  const suites = health?.tests?.suites || {};
+  const suiteText = Object.entries(suites).filter(([, count]) => count).map(([name, count]) => `${name} ${count}`).join(" · ") || "No matched tests";
+  const securityImages = repo.securityImages || [];
+  const securityText = securityImages.length
+    ? securityImages.map((image) => `${image.packageName}: ${containerRiskLabel(image.risk)} (${Number(image.counts?.CRITICAL || 0)} critical, ${Number(image.counts?.HIGH || 0)} high)`).join(" · ")
+    : "No GHCR package was linked by GitHub repository metadata or exact package-name fallback.";
+  detail.innerHTML = `
+    <div class="repository-detail-head">
+      <div><span>REPOSITORY DETAIL</span><h3>${escapeHtml(repo.fullName)}</h3><p>${escapeHtml(repo.language || "Language unknown")} · ${escapeHtml(repo.defaultBranch || "default branch unknown")} · ${escapeHtml(repo.visibility || "visibility unknown")}</p></div>
+      <button type="button" data-close-repository aria-label="Close repository detail">×</button>
+    </div>
+    <div class="repository-detail-metrics">
+      <div><small>Unique work</small><strong>${repo.workItemCount}</strong></div>
+      <div><small>Accountability actions</small><strong>${repo.actionCount}</strong></div>
+      <div><small>Neglect score</small><strong>${repo.neglectScore}</strong></div>
+      <div><small>Tests found</small><strong>${health?.tests?.fileCount ?? "—"}</strong></div>
+    </div>
+    <div class="repository-detail-body">
+      <section><strong>Repository state</strong><p>${escapeHtml(repositoryStatus(repo))} · ${escapeHtml(repositoryPolicyLabel(repo))}${repo.fork ? " · fork" : ""}</p><a href="${escapeHtml(repo.url)}" target="_blank" rel="noreferrer">Open repository on GitHub ↗</a></section>
+      ${repositoryOwnershipDetail(repo)}
+      <section><strong>Test and CI evidence</strong><p>${repositoryHealthBadge(repo)} ${escapeHtml(suiteText)}</p><small>${escapeHtml((health?.reasons || []).join(" ") || "A complete test-health audit has not been joined yet.")}</small></section>
+      <section><strong>Container security</strong><p>${repositorySecurityBadge(repo)}</p><small>${escapeHtml(securityText)}</small></section>
+      <section class="repository-work"><strong>Highest-priority open work · ${items.length}</strong>${items.length ? items.slice(0, 5).map((item) => `<div><span>${severityBadge(item.level)} <b>${escapeHtml(item.repository)}#${item.number}</b> ${escapeHtml(item.title)}</span><small>${item.age}d · ${item.score} pts</small></div>`).join("") : `<p>No tracked open work. A rare and beautiful condition.</p>`}</section>
+    </div>`;
+  detail.hidden = false;
+}
+
+function renderRepositories() {
+  const inventory = repositoryInventory();
+  const repositories = visibleRepositories();
+  byId("repositoryCount").textContent = inventory.length;
+  byId("activeRepositoryCount").textContent = inventory.filter((repo) => !repo.archived && !repo.disabled).length;
+  byId("privateRepositoryCount").textContent = inventory.filter((repo) => repo.visibility === "private").length;
+  byId("repositoryAttentionCount").textContent = inventory.filter((repo) => repo.workItemCount > 0).length;
+  byId("archivedRepositoryCount").textContent = inventory.filter((repo) => repo.archived).length;
+  byId("repositoryListWrap").hidden = repositories.length === 0;
+  byId("repositoriesEmpty").hidden = repositories.length !== 0;
+  if (!repositories.length) {
+    byId("repositoriesEmpty").querySelector("strong").textContent = inventory.length ? "No repositories match this view." : "No repository inventory in this snapshot yet.";
+    byId("repositoriesEmpty").querySelector("span").textContent = inventory.length ? "Select another repository filter." : "Refresh the organization to collect every repository visible to the GitHub token.";
+  }
+  byId("repositoryRows").innerHTML = repositories.map((repo) => `
+    <tr class="${state.selectedRepository === repo.fullName ? "selected" : ""}">
+      <td><a class="repository-name-link" href="${escapeHtml(repo.url || `https://github.com/${repo.fullName}`)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${escapeHtml(repo.fullName)} on GitHub"><strong>${escapeHtml(repo.name)}</strong><small>${escapeHtml(repo.fullName)}</small></a></td>
+      <td>${repositoryOwnershipCell(repo)}</td>
+      <td><span class="repo-status ${repositoryStatus(repo).toLowerCase()}">${escapeHtml(repositoryStatus(repo))}</span><small class="repo-visibility">${escapeHtml(repo.visibility || "unknown")}${repo.fork ? " · fork" : ""}</small></td>
+      <td>${escapeHtml(repo.language || "—")}</td>
+      <td><span class="repo-policy ${escapeHtml(repo.policy?.tier || "standard")}">${escapeHtml(repositoryPolicyLabel(repo))}</span></td>
+      <td><strong>${repo.workItemCount}</strong><small>${repo.actionCount} actions</small></td>
+      <td><strong class="repo-score">${repo.neglectScore}</strong></td>
+      <td>${repositoryHealthBadge(repo)}</td>
+      <td>${repositorySecurityBadge(repo)}</td>
+      <td><button type="button" class="repository-expand" data-repository-name="${escapeHtml(repo.fullName)}" aria-label="Open ${escapeHtml(repo.fullName)} detail popup">→</button></td>
+    </tr>`).join("");
+  renderRepositoryDetail(repositories);
+}
+
+function renderPeople() {
+  const people = visiblePeople();
+  byId("peopleRankingLabel").innerHTML = `<span></span>${state.backlogSort === "bot" ? "Ranked by Qodo / CodeRabbit activity" : state.backlogSort === "oldest" ? "Ranked by oldest stale item" : "Ranked by neglect"}`;
+  byId("peopleList").innerHTML = people.map((person) => {
+    const sharedQueue = person.id === "unassigned" || person.id === "unowned-pr" || person.id.startsWith("team-");
+    const fallback = {
+      en: `${person.name} has ${person.items.length} tracked actions totaling ${person.neglectScore} neglect points. NEW items are visible but remain at zero points through day 6.`
+    };
+    const summary = person.summary || fallback;
+    return `<article class="person-card ${person.id === "unassigned" ? "unassigned" : ""} ${sharedQueue ? "shared" : ""}">
+      <div class="person-brief">
+        <div class="person-head">
+          ${avatar(person)}
+          <div class="person-name"><strong>${escapeHtml(person.name)}</strong><span>${sharedQueue ? "shared accountability queue" : `@${escapeHtml(person.login)}`}</span></div>
+          <div class="person-score"><strong>${person.neglectScore}</strong><span>neglect pts</span></div>
+        </div>
+        <div class="ai-summary">
+          <span class="ai-label"><i></i>${summary.source === "openai" ? "Grounded AI brief" : "Grounded brief"}</span>
+          <p lang="en">${escapeHtml(summary.en)}</p>
+        </div>
+      </div>
+      ${bucket(person, "issue")}
+      ${bucket(person, "pull_request")}
+      ${bucket(person, "review")}
+    </article>`;
+  }).join("");
+
+  byId("peopleList").hidden = people.length === 0;
+  byId("emptyState").hidden = people.length !== 0;
+  byId("emptyStateTitle").textContent = state.data.source === "loading"
+    ? "Loading the latest collected report…"
+    : state.data.source === "empty"
+      ? "No collected report yet. Add an organization to begin."
+      : "No matching neglect. How refreshing.";
+}
+
+function render() {
+  renderPolicy();
+  renderTestHealth();
+  renderContainerSecurity();
+  renderMembers();
+  renderRepositories();
+  renderSchedule();
+  renderLoading();
+  renderPeople();
+  if (state.search) renderSearchResults();
+  const summary = state.data.summary;
+  byId("neglectScore").textContent = summary.neglectScore;
+  byId("ghostCount").textContent = summary.ghosts;
+  byId("nukeCount").textContent = summary.nuke;
+  byId("itimCount").textContent = summary.zeroTolerance;
+  byId("ghostHint").textContent = `${summary.ghostActions ?? summary.ghosts} accountable actions across these items.`;
+  byId("nukeHint").textContent = `${summary.nukeActions ?? summary.nuke} accountable actions at 90d+.`;
+  const trend = state.data.trend;
+  if (state.data.source === "loading") {
+    byId("scoreDelta").textContent = "—";
+    byId("scoreDeltaLabel").textContent = "loading collected data";
+  } else if (trend?.status === "compared") {
+    const direction = trend.scoreDelta > 0 ? "+" : "";
+    byId("scoreDelta").textContent = `${direction}${trend.scoreDelta}`;
+    byId("scoreDeltaLabel").textContent = `points · ${trend.newWorkItems} new · ${trend.resolvedWorkItems} resolved`;
+  } else {
+    byId("scoreDelta").textContent = "Baseline";
+    byId("scoreDeltaLabel").textContent = "waiting for the next snapshot";
+  }
+  byId("orgName").textContent = state.data.org;
+  byId("orgInitial").textContent = state.data.org[0]?.toUpperCase() || "G";
+  const loading = state.data.source === "loading";
+  const connected = state.data.source === "snapshot" || state.data.source === "live";
+  byId("generatedLabel").textContent = loading ? "Loading report…" : state.data.generatedAt ? `Updated ${relativeTime(state.data.generatedAt)}` : "Not collected yet";
+  byId("sourceLabel").textContent = loading ? "Loading data" : state.cacheHydrated ? "Cached snapshot" : connected ? "Collected snapshot" : "No report yet";
+  byId("sourceHint").textContent = loading
+    ? "Reading the latest snapshot"
+    : state.cacheHydrated
+      ? `${state.data.org} · refreshing in background`
+      : connected ? `${state.data.org} · ${relativeTime(state.data.generatedAt)}` : "Add a GitHub organization";
+  one(".status-dot").classList.toggle("live", connected);
+
+  const audit = state.data.audit;
+  byId("auditStrip").hidden = !audit;
+  if (audit) {
+    const needsReview = audit.warnings?.length > 0;
+    byId("auditStrip").classList.toggle("review", needsReview);
+    byId("auditIcon").textContent = needsReview ? "!" : "✓";
+    byId("auditTitle").textContent = needsReview ? "Core data audit · manual review recommended" : "Core data audit passed";
+    byId("auditDetail").textContent = `${audit.ghostItems} GHOST items validated · ${audit.duplicateActionWorkItems} multi-action items · ${audit.invalidGhosts} invalid GHOST · ${audit.botQueues} bot queues`;
+    byId("auditNote").textContent = needsReview ? audit.warnings[0] : "No classification errors detected.";
+  }
+}
+
+function renderLoading() {
+  const panel = byId("loadingPanel");
+  panel.hidden = !state.loading.active;
+  byId("loadingTitle").textContent = state.loading.title;
+  byId("loadingDetail").textContent = state.loading.detail;
+  document.body.classList.toggle("is-loading", state.loading.active);
+  one("main").setAttribute("aria-busy", String(state.loading.active));
+}
+
+function setLoading(active, title = state.loading.title, detail = state.loading.detail) {
+  state.loading = { active, title, detail };
+  renderLoading();
+}
+
+function renderSchedule() {
+  const day = scheduleDayLabels[state.schedule.day] || "Monday";
+  byId("scheduleCardValue").textContent = `${day} · ${state.schedule.time}`;
+  byId("scheduleCardZone").textContent = state.schedule.timezone;
+  byId("scheduleArmed").checked = Boolean(state.schedule.deliveryArmed);
+  byId("priorityRemindersEnabled").checked = Boolean(state.schedule.priorityRemindersEnabled);
+  const deliveryStatus = byId("chatDeliveryStatus");
+  const weekly = Boolean(state.schedule.deliveryArmed);
+  const reminders = Boolean(state.schedule.priorityRemindersEnabled);
+  deliveryStatus.classList.toggle("armed", weekly || reminders);
+  deliveryStatus.querySelector("strong").textContent = weekly && reminders
+    ? "Weekly delivery and priority reminders are armed"
+    : weekly ? "Scheduled Space delivery is armed"
+      : reminders ? "Priority reminders are armed" : "Delivery is not armed";
+  deliveryStatus.querySelector("span").textContent = weekly && reminders
+    ? `${day} at ${state.schedule.time} · workdays 08:00–17:30 · WARN up to twice weekly · CRIT every 2h · NUKE every 1h.`
+    : weekly ? `Next eligible ${day} at ${state.schedule.time} · one thread per weekly cycle.`
+      : reminders ? "Workday reminders 08:00–17:30 · WARN up to twice weekly · CRIT every 2h · NUKE every 1h."
+        : "Configure Google Chat, Telegram, or Gmail, then enable the delivery modes you need.";
+}
+
+function updateScheduleEditor(day, time, timezone = state.schedule.timezone) {
+  byId("scheduleDialog").dataset.day = day;
+  all("[data-schedule-day]").forEach((button) => {
+    const selected = button.dataset.scheduleDay === day;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-checked", String(selected));
+  });
+  byId("scheduleCadence").textContent = `Every ${scheduleDayLabels[day]}`;
+  byId("scheduleDetailTime").textContent = `${time} · ${timezone}`;
+  byId("scheduleTimezoneHint").textContent = `Report timestamps will use ${timezone}.`;
+}
+
+function openSchedule() {
+  byId("scheduleTime").value = state.schedule.time;
+  populateTimezoneOptions(state.schedule.timezone);
+  byId("scheduleArmed").checked = Boolean(state.schedule.deliveryArmed);
+  byId("priorityRemindersEnabled").checked = Boolean(state.schedule.priorityRemindersEnabled);
+  byId("chatWebhookInput").value = "";
+  byId("telegramBotTokenInput").value = "";
+  byId("gmailAppPasswordInput").value = "";
+  byId("scheduleError").textContent = "";
+  byId("chatWebhookError").textContent = "";
+  byId("chatRecipientsError").textContent = "";
+  byId("telegramError").textContent = "";
+  byId("gmailError").textContent = "";
+  updateScheduleEditor(state.schedule.day, state.schedule.time, state.schedule.timezone);
+  setActiveNav("navSchedule");
+  byId("scheduleDialog").showModal();
+  loadAdminSession().then(async (session) => {
+    if (!session?.authenticated && session?.deliverySettingsAdminRequired !== false) {
+      renderGoogleChatConfig({ webhook: { configured: false }, recipients: [], deliveries: [], adminRequired: true });
+      renderTelegramConfig({ configured: false, adminRequired: true });
+      renderGmailConfig({ configured: false, adminRequired: true });
+      return;
+    }
+    await Promise.all([loadGoogleChatConfig(), loadTelegramConfig(), loadGmailConfig()]);
+    applyDeliveryAdminAccess();
+  });
+}
+
+function setActiveNav(id) {
+  if (activeNavId === id) return;
+  activeNavId = id;
+  all(".nav-item").forEach((button) => {
+    const active = button.id === id;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+}
+
+function updateActiveNavFromScroll() {
+  const marker = Math.min(180, window.innerHeight * .28);
+  let active = navigationSections[0]?.dataset.navSection || "navNeglect";
+  for (const section of navigationSections) {
+    if (section.getBoundingClientRect().top <= marker) active = section.dataset.navSection;
+  }
+  setActiveNav(active);
+}
+
+function openHelp() {
+  setActiveNav("navHelp");
+  byId("methodologyDialog").showModal();
+}
+
+async function loadSchedule() {
+  try {
+    const query = state.org ? `?org=${encodeURIComponent(state.org)}` : "";
+    const response = await fetch(`/api/schedule${query}`);
+    const schedule = await response.json();
+    if (!response.ok) throw new Error(schedule.error || "Could not load the delivery schedule.");
+    state.schedule = schedule;
+    renderSchedule();
+  } catch (error) {
+    console.warn(error.message);
+  }
+}
+
+async function saveSchedule() {
+  const button = byId("saveScheduleButton");
+  const day = byId("scheduleDialog").dataset.day;
+  const time = byId("scheduleTime").value;
+  const timezone = byId("scheduleTimezone").value;
+  const deliveryArmed = byId("scheduleArmed").checked;
+  const priorityRemindersEnabled = byId("priorityRemindersEnabled").checked;
+  button.disabled = true;
+  button.textContent = "Saving…";
+  byId("scheduleError").textContent = "";
+  try {
+    const query = state.org ? `?org=${encodeURIComponent(state.org)}` : "";
+    const response = await fetch(`/api/schedule${query}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        day,
+        time,
+        timezone,
+        deliveryArmed,
+        priorityRemindersEnabled
+      })
+    });
+    const schedule = await response.json();
+    if (!response.ok) throw new Error(schedule.error || "Could not save the delivery schedule.");
+    state.schedule = schedule;
+    renderSchedule();
+    byId("scheduleDialog").close();
+    toast(`Schedule saved · ${scheduleDayLabels[schedule.day]} at ${schedule.time} · ${schedule.timezone}`);
+  } catch (error) {
+    byId("scheduleError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Save schedule";
+  }
+}
+
+function renderGoogleChatConfig(config) {
+  state.googleChat = {
+    webhook: config.webhook || { configured: false, updatedAt: null },
+    recipients: config.recipients || [],
+    deliveries: config.deliveries || []
+  };
+  const status = byId("chatWebhookStatus");
+  byId("chatMethodLabel").textContent = state.googleChat.webhook.configured ? "GOOGLE CHAT · WEBHOOK CONNECTED" : "GOOGLE CHAT · PENDING WEBHOOK";
+  status.className = `github-auth-status ${config.adminRequired ? "invalid" : state.googleChat.webhook.configured ? "connected" : "disconnected"}`;
+  status.querySelector("b").textContent = config.adminRequired ? "Administrator required" : state.googleChat.webhook.configured ? "Webhook saved" : "Not connected";
+  status.querySelector("small").textContent = config.adminRequired
+    ? "Sign in from Data settings"
+    : state.googleChat.webhook.configured
+      ? `Stored privately · ${relativeTime(state.googleChat.webhook.updatedAt)}`
+      : "Add the incoming webhook from your team Space";
+  byId("disconnectChatButton").hidden = !state.googleChat.webhook.configured;
+  renderChatRecipients();
+  const latest = state.googleChat.deliveries[0];
+  byId("chatDeliveryHistory").textContent = latest
+    ? `Latest: ${latest.status} · ${latest.delivered}/${latest.attempted} delivered · ${relativeTime(latest.startedAt)}${latest.error ? ` · ${latest.error}` : ""}`
+    : "No delivery attempts recorded.";
+  applyDeliveryAdminAccess();
+  applyTestHealthAuditAccess();
+}
+
+function renderChatRecipients() {
+  const saved = new Map(state.googleChat.recipients.map((recipient) => [recipient.githubLogin.toLowerCase(), recipient]));
+  const people = new Map();
+  for (const member of state.data.members || []) {
+    if (member.activity?.status === "inactive") continue;
+    people.set(member.login.toLowerCase(), { login: member.login, name: member.name || member.login });
+  }
+  for (const person of state.data.people || []) {
+    if (["unassigned", "unowned-pr"].includes(person.id) || person.id?.startsWith("team-")) continue;
+    const login = person.login || person.id;
+    if (login) people.set(login.toLowerCase(), { login, name: person.name || login });
+  }
+  for (const recipient of state.googleChat.recipients) {
+    if (!people.has(recipient.githubLogin.toLowerCase())) people.set(recipient.githubLogin.toLowerCase(), { login: recipient.githubLogin, name: recipient.githubLogin });
+  }
+  const entries = [...people.values()].sort((a, b) => a.login.localeCompare(b.login));
+  byId("chatRecipientList").innerHTML = entries.length ? entries.map((person) => {
+    const recipient = saved.get(person.login.toLowerCase());
+    return `<label class="chat-recipient-row">
+      <input type="checkbox" data-chat-enabled="${escapeHtml(person.login)}" ${recipient?.enabled !== false ? "checked" : ""}>
+      <span><strong>@${escapeHtml(person.login)}</strong><small>${escapeHtml(person.name)}</small></span>
+      <input inputmode="numeric" autocomplete="off" data-chat-user-id="${escapeHtml(person.login)}" value="${escapeHtml(recipient?.chatUserId || "")}" placeholder="Google Chat user ID" aria-label="Google Chat user ID for ${escapeHtml(person.login)}">
+      <input autocomplete="off" autocapitalize="none" spellcheck="false" data-telegram-username="${escapeHtml(person.login)}" value="${escapeHtml(recipient?.telegramUsername ? `@${recipient.telegramUsername}` : "")}" placeholder="Telegram @username" aria-label="Telegram username for ${escapeHtml(person.login)}">
+    </label>`;
+  }).join("") : `<span class="chat-recipient-empty">No active organization members are available in the current snapshot.</span>`;
+  byId("chatRecipientCount").textContent = `${state.googleChat.recipients.filter((recipient) => recipient.enabled).length} enabled mapping${state.googleChat.recipients.filter((recipient) => recipient.enabled).length === 1 ? "" : "s"}`;
+  applyDeliveryAdminAccess();
+}
+
+async function loadGoogleChatConfig() {
+  const status = byId("chatWebhookStatus");
+  status.className = "github-auth-status checking";
+  status.querySelector("b").textContent = "Checking…";
+  try {
+    const response = await fetch(`/api/google-chat?org=${encodeURIComponent(state.org)}`);
+    const config = await response.json();
+    if (!response.ok) throw new Error(config.error || "Could not load Google Chat delivery settings.");
+    renderGoogleChatConfig(config);
+  } catch (error) {
+    byId("chatWebhookError").textContent = error.message;
+  }
+}
+
+async function saveGoogleChatWebhook() {
+  const webhookUrl = byId("chatWebhookInput").value.trim();
+  if (!webhookUrl) return void (byId("chatWebhookError").textContent = "Paste the incoming webhook URL from your Google Chat Space.");
+  const button = byId("saveChatWebhookButton");
+  button.disabled = true;
+  button.textContent = "Saving…";
+  byId("chatWebhookError").textContent = "";
+  try {
+    const response = await fetch(`/api/google-chat?org=${encodeURIComponent(state.org)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ webhookUrl })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not save the Google Chat webhook.");
+    byId("chatWebhookInput").value = "";
+    state.googleChat.webhook = result.webhook;
+    renderGoogleChatConfig(state.googleChat);
+    toast("Google Chat webhook saved. No message was sent.");
+  } catch (error) {
+    byId("chatWebhookError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Save webhook";
+  }
+}
+
+async function disconnectGoogleChat() {
+  if (!window.confirm("Remove the Google Chat webhook? Telegram and Gmail will remain connected if configured.")) return;
+  byId("chatWebhookError").textContent = "";
+  try {
+    const response = await fetch(`/api/google-chat?org=${encodeURIComponent(state.org)}`, { method: "DELETE" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not remove the Google Chat webhook.");
+    await Promise.all([loadGoogleChatConfig(), loadSchedule()]);
+    toast(state.telegram.configured || state.gmail.configured
+      ? "Google Chat disconnected. Other notification channels remain active."
+      : "Google Chat disconnected. The schedule was disarmed because no channel remains.");
+  } catch (error) {
+    byId("chatWebhookError").textContent = error.message;
+  }
+}
+
+async function sendGoogleChatTest() {
+  const button = byId("testChatButton");
+  button.disabled = true;
+  button.textContent = "Sending…";
+  byId("chatWebhookError").textContent = "";
+  try {
+    const response = await fetch("/api/google-chat/test", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ org: state.org, deliveryArmed: state.schedule.deliveryArmed })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Google Chat test failed.");
+    byId("chatTestResult").textContent = `Google Chat test delivered · message ${result.messageName || "ID unavailable"}`;
+    toast("Test message delivered to the Google Chat Space.");
+  } catch (error) {
+    byId("chatWebhookError").textContent = error.message;
+  } finally {
+    button.disabled = deliverySettingsLocked();
+    button.textContent = "Send test";
+  }
+}
+
+async function sendGoogleChatOverall() {
+  const button = byId("sendChatOverallButton");
+  button.disabled = true;
+  button.textContent = "Sending report…";
+  byId("chatWebhookError").textContent = "";
+  try {
+    const response = await fetch("/api/google-chat/overall", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Google Chat overall report failed.");
+    if (result.leaderboardDelivered === false) {
+      byId("chatTestResult").textContent = `Overall delivered · leaderboard failed · snapshot ${relativeTime(result.snapshotGeneratedAt)}`;
+      byId("chatWebhookError").textContent = result.error || "The overall report arrived, but its leaderboard reply did not.";
+      toast(`Overall ${result.org} report delivered; leaderboard failed.`);
+    } else {
+      byId("chatTestResult").textContent = `Overall + top-three leaderboard delivered · snapshot ${relativeTime(result.snapshotGeneratedAt)}`;
+      toast(`Overall ${result.org} report and leaderboard delivered.`);
+    }
+  } catch (error) {
+    byId("chatWebhookError").textContent = error.message;
+  } finally {
+    button.disabled = deliverySettingsLocked();
+    button.textContent = "Send overall report";
+  }
+}
+
+async function saveGoogleChatRecipients() {
+  const recipients = all("[data-chat-user-id]").map((input) => {
+    const githubLogin = input.dataset.chatUserId;
+    const telegramInput = byId("chatRecipientList").querySelector(`[data-telegram-username="${CSS.escape(githubLogin)}"]`);
+    return {
+      githubLogin,
+      chatUserId: input.value.trim(),
+      telegramUsername: telegramInput?.value.trim() || "",
+      enabled: byId("chatRecipientList").querySelector(`[data-chat-enabled="${CSS.escape(githubLogin)}"]`)?.checked !== false
+    };
+  }).filter((recipient) => recipient.chatUserId || recipient.telegramUsername);
+  const button = byId("saveChatRecipientsButton");
+  button.disabled = true;
+  button.textContent = "Saving…";
+  byId("chatRecipientsError").textContent = "";
+  try {
+    const response = await fetch("/api/google-chat/recipients", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org, recipients })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not save Google Chat recipient mappings.");
+    state.googleChat.recipients = result.recipients;
+    renderChatRecipients();
+    toast(`Saved ${result.recipients.length} cross-channel mention mapping${result.recipients.length === 1 ? "" : "s"}.`);
+  } catch (error) {
+    byId("chatRecipientsError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Save mention mappings";
+  }
+}
+
+function renderTelegramConfig(config) {
+  state.telegram = { ...state.telegram, ...config };
+  const status = byId("telegramStatus");
+  byId("telegramMethodLabel").textContent = config.configured ? "TELEGRAM · BOT CONNECTED" : "TELEGRAM · PENDING BOT";
+  status.className = `github-auth-status ${config.adminRequired ? "invalid" : config.configured ? "connected" : "disconnected"}`;
+  status.querySelector("b").textContent = config.adminRequired ? "Administrator required" : config.configured ? "Telegram bot verified" : "Not configured";
+  status.querySelector("small").textContent = config.adminRequired
+    ? "Sign in from Data settings"
+    : config.configured
+      ? `@${config.botUsername || "bot"} · ${config.chatTitle || config.chatId || "saved chat"}`
+      : "Add a BotFather token and destination chat ID";
+  byId("disconnectTelegramButton").hidden = !config.configured;
+  if (config.chatId) byId("telegramChatIdInput").value = config.chatId;
+  applyDeliveryAdminAccess();
+}
+
+async function loadTelegramConfig() {
+  const status = byId("telegramStatus");
+  status.className = "github-auth-status checking";
+  status.querySelector("b").textContent = "Checking…";
+  try {
+    const response = await fetch(`/api/telegram?org=${encodeURIComponent(state.org)}`);
+    const config = await response.json();
+    if (!response.ok) throw new Error(config.error || "Could not load Telegram delivery settings.");
+    renderTelegramConfig(config);
+  } catch (error) {
+    byId("telegramError").textContent = error.message;
+  }
+}
+
+async function saveTelegramConfig() {
+  const botToken = byId("telegramBotTokenInput").value.trim();
+  const chatId = byId("telegramChatIdInput").value.trim();
+  if (!botToken || !chatId) return void (byId("telegramError").textContent = "Enter the BotFather token and destination chat ID.");
+  const button = byId("saveTelegramButton");
+  button.disabled = true;
+  button.textContent = "Verifying…";
+  byId("telegramError").textContent = "";
+  try {
+    const response = await fetch(`/api/telegram?org=${encodeURIComponent(state.org)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ botToken, chatId })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Telegram could not verify this bot and chat.");
+    byId("telegramBotTokenInput").value = "";
+    renderTelegramConfig(result);
+    toast(`Telegram connected as @${result.botUsername || result.bot?.username || "bot"}. No message was sent.`);
+  } catch (error) {
+    byId("telegramError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Save & verify";
+  }
+}
+
+async function disconnectTelegram() {
+  if (!window.confirm("Remove the Telegram bot credential from this dashboard? Google Chat and Gmail will remain connected if configured.")) return;
+  byId("telegramError").textContent = "";
+  try {
+    const response = await fetch(`/api/telegram?org=${encodeURIComponent(state.org)}`, { method: "DELETE" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not remove the Telegram credential.");
+    byId("telegramChatIdInput").value = "";
+    byId("telegramBotTokenInput").value = "";
+    renderTelegramConfig(result);
+    await loadSchedule();
+    toast(state.googleChat.webhook.configured || state.gmail.configured
+      ? "Telegram disconnected. Other notification channels remain active."
+      : "Telegram disconnected. The schedule was disarmed because no channel remains.");
+  } catch (error) {
+    byId("telegramError").textContent = error.message;
+  }
+}
+
+async function sendTelegramTest() {
+  const button = byId("testTelegramButton");
+  button.disabled = true;
+  button.textContent = "Sending…";
+  byId("telegramError").textContent = "";
+  try {
+    const response = await fetch("/api/telegram/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Telegram test delivery failed.");
+    byId("telegramTestResult").textContent = `Telegram test delivered · message ${result.messageId || "ID unavailable"}`;
+    toast("Test message delivered to Telegram.");
+  } catch (error) {
+    byId("telegramError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Send test";
+  }
+}
+
+async function sendTelegramOverall() {
+  const button = byId("sendTelegramOverallButton");
+  button.disabled = true;
+  button.textContent = "Sending report…";
+  byId("telegramError").textContent = "";
+  try {
+    const response = await fetch("/api/telegram/overall", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Telegram overall report failed.");
+    byId("telegramTestResult").textContent = `Overall report delivered · snapshot ${relativeTime(result.snapshotGeneratedAt)} · message ${result.messageId || "ID unavailable"}`;
+    toast(`Overall ${result.org} report delivered to Telegram.`);
+  } catch (error) {
+    byId("telegramError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Send overall report";
+  }
+}
+
+function renderGmailConfig(config) {
+  state.gmail = { ...state.gmail, ...config };
+  const status = byId("gmailStatus");
+  byId("gmailMethodLabel").textContent = config.configured ? "GMAIL · ACCOUNT CONNECTED" : "GMAIL · PENDING ACCOUNT";
+  status.className = `github-auth-status ${config.adminRequired ? "invalid" : config.configured ? "connected" : "disconnected"}`;
+  status.querySelector("b").textContent = config.adminRequired ? "Administrator required" : config.configured ? "Gmail account verified" : "Not configured";
+  status.querySelector("small").textContent = config.adminRequired
+    ? "Sign in from Data settings"
+    : config.configured
+      ? `${config.senderEmail} → ${config.recipientEmail}`
+      : "Add a Google account, App Password, and recipient";
+  byId("disconnectGmailButton").hidden = !config.configured;
+  if (config.senderEmail) byId("gmailSenderInput").value = config.senderEmail;
+  if (config.recipientEmail) byId("gmailRecipientInput").value = config.recipientEmail;
+  applyDeliveryAdminAccess();
+}
+
+async function loadGmailConfig() {
+  const status = byId("gmailStatus");
+  status.className = "github-auth-status checking";
+  status.querySelector("b").textContent = "Checking…";
+  try {
+    const response = await fetch(`/api/gmail?org=${encodeURIComponent(state.org)}`);
+    const config = await response.json();
+    if (!response.ok) throw new Error(config.error || "Could not load Gmail delivery settings.");
+    renderGmailConfig(config);
+  } catch (error) {
+    byId("gmailError").textContent = error.message;
+  }
+}
+
+async function saveGmailConfig() {
+  const senderEmail = byId("gmailSenderInput").value.trim();
+  const appPassword = byId("gmailAppPasswordInput").value.trim();
+  const recipientEmail = byId("gmailRecipientInput").value.trim();
+  if (!senderEmail || !appPassword || !recipientEmail) {
+    return void (byId("gmailError").textContent = "Enter the Google account, 16-character App Password, and report recipient.");
+  }
+  const button = byId("saveGmailButton");
+  button.disabled = true;
+  button.textContent = "Verifying…";
+  byId("gmailError").textContent = "";
+  try {
+    const response = await fetch(`/api/gmail?org=${encodeURIComponent(state.org)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ senderEmail, appPassword, recipientEmail })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Gmail could not verify this account and App Password.");
+    byId("gmailAppPasswordInput").value = "";
+    renderGmailConfig(result);
+    toast(`Gmail connected as ${result.senderEmail}. No email was sent.`);
+  } catch (error) {
+    byId("gmailError").textContent = error.message;
+  } finally {
+    button.disabled = deliverySettingsLocked();
+    button.textContent = "Save & verify";
+  }
+}
+
+async function disconnectGmail() {
+  if (!window.confirm("Remove the Gmail App Password from this dashboard? Other connected channels will remain active.")) return;
+  byId("gmailError").textContent = "";
+  try {
+    const response = await fetch(`/api/gmail?org=${encodeURIComponent(state.org)}`, { method: "DELETE" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not remove the Gmail credential.");
+    byId("gmailSenderInput").value = "";
+    byId("gmailAppPasswordInput").value = "";
+    byId("gmailRecipientInput").value = "";
+    renderGmailConfig(result);
+    await loadSchedule();
+    toast(state.googleChat.webhook.configured || state.telegram.configured
+      ? "Gmail disconnected. Other notification channels remain active."
+      : "Gmail disconnected. The schedule was disarmed because no channel remains.");
+  } catch (error) {
+    byId("gmailError").textContent = error.message;
+  }
+}
+
+async function sendGmailTest() {
+  const button = byId("testGmailButton");
+  button.disabled = true;
+  button.textContent = "Sending…";
+  byId("gmailError").textContent = "";
+  try {
+    const response = await fetch("/api/gmail/test", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Gmail test delivery failed.");
+    byId("gmailTestResult").textContent = `Gmail test delivered to ${result.recipientEmail} · message ${result.messageId || "ID unavailable"}`;
+    toast(`Test email delivered to ${result.recipientEmail}.`);
+  } catch (error) {
+    byId("gmailError").textContent = error.message;
+  } finally {
+    button.disabled = deliverySettingsLocked();
+    button.textContent = "Send test";
+  }
+}
+
+async function sendGmailOverall() {
+  const button = byId("sendGmailOverallButton");
+  button.disabled = true;
+  button.textContent = "Sending report…";
+  byId("gmailError").textContent = "";
+  try {
+    const response = await fetch("/api/gmail/overall", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Gmail overall report failed.");
+    byId("gmailTestResult").textContent = `Overall report delivered to ${result.recipientEmail} · snapshot ${relativeTime(result.snapshotGeneratedAt)}`;
+    toast(`Overall ${result.org} report delivered by Gmail.`);
+  } catch (error) {
+    byId("gmailError").textContent = error.message;
+  } finally {
+    button.disabled = deliverySettingsLocked();
+    button.textContent = "Send overall report";
+  }
+}
+
+function relativeTime(value) {
+  if (!value || Number.isNaN(new Date(value).getTime())) return "not collected";
+  const minutes = Math.floor((Date.now() - new Date(value).getTime()) / 60000);
+  return minutes < 1 ? "just now" : minutes < 60 ? `${minutes}m ago` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`;
+}
+
+function toast(message) {
+  const element = byId("toast");
+  element.textContent = message;
+  element.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => element.classList.remove("show"), 2300);
+}
+
+function openSettings() {
+  byId("orgInput").value = state.org;
+  byId("githubTokenInput").value = "";
+  byId("formError").textContent = "";
+  byId("githubAuthError").textContent = "";
+  byId("adminAuthError").textContent = "";
+  byId("settingsDialog").showModal();
+  loadAdminSession().then((session) => {
+    if (session?.authenticated) Promise.all([loadOrganizations(), loadGithubAuthStatus()]);
+  });
+}
+
+function renderAdminSession(session) {
+  state.adminSession = session;
+  const authenticated = Boolean(session.authenticated);
+  byId("adminProtectedSettings").hidden = !authenticated;
+  byId("loadOrgButton").hidden = !authenticated;
+  byId("adminLogoutButton").hidden = !authenticated;
+  byId("adminLoginFields").hidden = authenticated || !session.configured;
+  byId("adminSetupFields").hidden = authenticated || session.configured !== false;
+  byId("adminAccessHeading").textContent = authenticated
+    ? `Signed in as ${session.username}`
+    : session.configured === false
+      ? "Create the first administrator"
+      : session.configured
+        ? "Administrator sign in"
+        : "Checking administrator status…";
+  applyDeliveryAdminAccess();
+  applyTestHealthAuditAccess();
+  applyContainerScanAccess();
+}
+
+function deliverySettingsLocked() {
+  return state.adminSession.deliverySettingsAdminRequired !== false && !state.adminSession.authenticated;
+}
+
+function applyDeliveryAdminAccess() {
+  const deliveryLocked = deliverySettingsLocked();
+  const scheduleLocked = !state.adminSession.authenticated;
+  const deliveryControlIds = [
+    "chatWebhookInput", "disconnectChatButton", "testChatButton", "sendChatOverallButton", "saveChatWebhookButton",
+    "saveChatRecipientsButton", "telegramBotTokenInput", "telegramChatIdInput", "disconnectTelegramButton",
+    "testTelegramButton", "sendTelegramOverallButton", "saveTelegramButton", "gmailSenderInput",
+    "gmailAppPasswordInput", "gmailRecipientInput", "disconnectGmailButton", "testGmailButton",
+    "sendGmailOverallButton", "saveGmailButton"
+  ];
+  for (const id of deliveryControlIds) {
+    const control = byId(id);
+    if (control) control.disabled = deliveryLocked;
+  }
+  all("[data-chat-enabled], [data-chat-user-id], [data-telegram-username]").forEach((control) => { control.disabled = deliveryLocked; });
+  all("[data-schedule-day]").forEach((control) => { control.disabled = scheduleLocked; });
+  for (const id of ["scheduleTime", "scheduleTimezone", "scheduleArmed", "priorityRemindersEnabled", "saveScheduleButton"]) {
+    const control = byId(id);
+    if (control) control.disabled = scheduleLocked;
+  }
+  const lockMessage = "Administrator sign-in is required to change settings or send reports.";
+  for (const id of ["chatWebhookInput", "telegramBotTokenInput", "telegramChatIdInput", "gmailSenderInput",
+    "gmailAppPasswordInput", "gmailRecipientInput", "saveChatRecipientsButton", "saveScheduleButton"]) {
+    const control = byId(id);
+    if (control) control.title = (id === "saveScheduleButton" ? scheduleLocked : deliveryLocked) ? lockMessage : "";
+  }
+}
+
+async function loadAdminSession() {
+  try {
+    const response = await fetch("/api/admin/session");
+    const session = await response.json();
+    if (!response.ok) throw new Error(session.error || "Could not read administrator status.");
+    renderAdminSession(session);
+    return session;
+  } catch (error) {
+    byId("adminAuthError").textContent = error.message;
+    renderAdminSession({ configured: null, authenticated: false, username: null, deliverySettingsAdminRequired: true });
+    return null;
+  }
+}
+
+async function loginAdministrator() {
+  const button = byId("adminLoginButton");
+  button.disabled = true;
+  button.textContent = "Signing in…";
+  byId("adminAuthError").textContent = "";
+  try {
+    const response = await fetch("/api/admin/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: byId("adminLoginUsername").value, password: byId("adminLoginPassword").value })
+    });
+    const session = await response.json();
+    if (!response.ok) throw new Error(session.error || "Administrator sign-in failed.");
+    byId("adminLoginPassword").value = "";
+    renderAdminSession(session);
+    await Promise.all([loadOrganizations(), loadGithubAuthStatus()]);
+    toast(`Administrator signed in as ${session.username}`);
+  } catch (error) {
+    byId("adminAuthError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Sign in";
+  }
+}
+
+async function setupAdministrator() {
+  const button = byId("adminSetupButton");
+  button.disabled = true;
+  button.textContent = "Creating…";
+  byId("adminAuthError").textContent = "";
+  try {
+    const response = await fetch("/api/admin/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: byId("adminSetupUsername").value,
+        password: byId("adminSetupPassword").value,
+        confirmPassword: byId("adminSetupPasswordConfirm").value,
+        githubToken: byId("adminSetupGithubToken").value
+      })
+    });
+    const session = await response.json();
+    if (!response.ok) throw new Error(session.error || "Could not create the administrator.");
+    for (const id of ["adminSetupPassword", "adminSetupPasswordConfirm", "adminSetupGithubToken"]) byId(id).value = "";
+    renderAdminSession(session);
+    await Promise.all([loadOrganizations(), loadGithubAuthStatus()]);
+    toast(`Administrator ${session.username} created`);
+  } catch (error) {
+    byId("adminAuthError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Create administrator";
+  }
+}
+
+async function logoutAdministrator() {
+  byId("adminAuthError").textContent = "";
+  try {
+    const response = await fetch("/api/admin/session", { method: "DELETE" });
+    const session = await response.json();
+    if (!response.ok) throw new Error(session.error || "Could not sign out.");
+    renderAdminSession(session);
+    byId("githubTokenInput").value = "";
+    toast("Administrator signed out.");
+  } catch (error) {
+    byId("adminAuthError").textContent = error.message;
+  }
+}
+
+function renderGithubAuthStatus(status) {
+  const element = byId("githubAuthStatus");
+  element.className = `github-auth-status ${status.configured ? status.valid ? "connected" : "invalid" : "disconnected"}`;
+  const title = element.querySelector("b");
+  const detail = element.querySelector("small");
+  if (status.configured && status.valid) {
+    title.textContent = status.account?.login ? `Connected as @${status.account.login}` : "Token connected";
+    detail.textContent = status.source === "dashboard" ? "Saved privately by this dashboard" : "Provided by the container environment";
+  } else if (status.configured) {
+    title.textContent = "Token needs attention";
+    detail.textContent = status.error || "GitHub could not validate this credential";
+  } else {
+    title.textContent = "Not connected";
+    detail.textContent = "Add a read-only token to enable collection";
+  }
+  byId("disconnectGithubButton").hidden = !status.removable;
+}
+
+async function loadGithubAuthStatus() {
+  const element = byId("githubAuthStatus");
+  element.className = "github-auth-status checking";
+  element.querySelector("b").textContent = "Checking…";
+  element.querySelector("small").textContent = "Verifying the server-side credential";
+  try {
+    const response = await fetch("/api/github-auth");
+    const status = await response.json();
+    if (!response.ok) throw new Error(status.error || "Could not read GitHub authentication status.");
+    renderGithubAuthStatus(status);
+    return status;
+  } catch (error) {
+    renderGithubAuthStatus({ configured: true, valid: false, removable: false, error: error.message });
+    return null;
+  }
+}
+
+async function saveGithubAuth({ silent = false, refresh = true } = {}) {
+  const token = byId("githubTokenInput").value.trim();
+  if (!token) throw new Error("Paste a GitHub personal access token first.");
+  const org = byId("orgInput").value.trim();
+  const button = byId("saveGithubTokenButton");
+  button.disabled = true;
+  button.textContent = "Verifying…";
+  byId("githubAuthError").textContent = "";
+  let status;
+  try {
+    const response = await fetch("/api/github-auth", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, org })
+    });
+    status = await response.json();
+    if (!response.ok) throw new Error(status.error || "GitHub could not verify that token.");
+    byId("githubTokenInput").value = "";
+    renderGithubAuthStatus(status);
+  } catch (error) {
+    byId("githubAuthError").textContent = error.message;
+    throw error;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Save, verify & pull";
+  }
+
+  if (!refresh || !org) {
+    if (!silent) toast(`GitHub connected as @${status.account.login}${org ? "" : " · add an organization to pull data"}`);
+    return status;
+  }
+
+  state.org = org;
+  localStorage.setItem("backlog-atlas-org", org);
+  byId("settingsDialog").close();
+  try {
+    const result = await runBacklogRefresh(org);
+    if (result.deferred) {
+      toast(`Token saved · ${result.message}`);
+      return { ...status, refresh: result };
+    }
+    toast(`Connected as @${status.account.login} · pulled ${state.data.summary.totalActions} actions`);
+    return { ...status, refresh: result };
+  } catch (error) {
+    console.warn(error.message);
+    toast(`Token saved, but refresh failed: ${error.message}`);
+    throw error;
+  }
+}
+
+async function disconnectGithubAuth() {
+  if (!window.confirm("Remove the GitHub token saved by this dashboard? Scheduled collection will need another configured token.")) return;
+  const button = byId("disconnectGithubButton");
+  button.disabled = true;
+  byId("githubAuthError").textContent = "";
+  try {
+    const response = await fetch("/api/github-auth", { method: "DELETE" });
+    const status = await response.json();
+    if (!response.ok) throw new Error(status.error || "Could not remove the GitHub token.");
+    renderGithubAuthStatus(status);
+    toast("Dashboard GitHub token removed.");
+  } catch (error) {
+    byId("githubAuthError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function loadLive() {
+  const org = byId("orgInput").value.trim();
+  if (!org) return void (byId("formError").textContent = "Enter a GitHub organization.");
+  const button = byId("loadOrgButton");
+  button.disabled = true;
+  button.textContent = "Adding & scanning…";
+  byId("formError").textContent = "";
+  try {
+    if (byId("githubTokenInput").value.trim()) await saveGithubAuth({ silent: true, refresh: false });
+    const result = await runBacklogRefresh(org);
+    if (result.deferred) throw new Error(result.message);
+    state.org = result.org;
+    localStorage.setItem("backlog-atlas-org", result.org);
+    byId("settingsDialog").close();
+    toast(`Added ${result.org} · ${state.data.summary.totalActions} current actions`);
+  } catch (error) {
+    byId("formError").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Add & load org";
+  }
+}
+
+async function loadOrganizations() {
+  try {
+    const response = await fetch("/api/organizations");
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not load saved organizations.");
+    byId("organizationOptions").innerHTML = data.organizations
+      .map((organization) => `<option value="${escapeHtml(organization)}"></option>`)
+      .join("");
+    byId("savedOrgHint").textContent = data.organizations.length
+      ? `Saved: ${data.organizations.join(", ")}`
+      : "Enter an organization your read-only token can access.";
+  } catch (error) {
+    console.warn(error.message);
+  }
+}
+
+async function loadLatestSnapshot({ silent = false, org = state.org, fallbackToLatest = false } = {}) {
+  try {
+    const query = org ? `?org=${encodeURIComponent(org)}` : "";
+    const validatingCurrentOrg = !org || String(state.data.org || "").toLowerCase() === String(org).toLowerCase();
+    const headers = validatingCurrentOrg && state.reportEtags.snapshot
+      ? { "If-None-Match": state.reportEtags.snapshot }
+      : {};
+    const response = await fetch(`/api/snapshot/latest${query}`, { headers });
+    if (response.status === 304) {
+      if (state.cacheHydrated) {
+        state.cacheHydrated = false;
+        render();
+      }
+      return state.data;
+    }
+    if (response.status === 404 && fallbackToLatest && org) {
+      return loadLatestSnapshot({ silent, org: "", fallbackToLatest: false });
+    }
+    if (response.status === 404) {
+      if (state.data.source === "loading") {
+        state.data = emptyData("empty");
+        state.loading.active = false;
+        render();
+      }
+      return;
+    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not read the collected snapshot.");
+    const initialLoad = state.data.source === "loading";
+    const wasCacheHydrated = state.cacheHydrated;
+    const changed = !sameReport(state.data, data);
+    if (changed || initialLoad) state.data = data;
+    state.org = data.org;
+    state.cacheHydrated = false;
+    state.reportEtags.snapshot = response.headers.get("etag");
+    if (initialLoad) state.loading.active = false;
+    localStorage.setItem("backlog-atlas-org", data.org);
+    if (changed || initialLoad || wasCacheHydrated) render();
+    persistReportCache();
+    if (!silent) toast(`Loaded collected snapshot · ${data.summary.totalActions} actions`);
+    return state.data;
+  } catch (error) {
+    console.warn(error.message);
+    if (state.data.source === "loading") {
+      state.data = emptyData("empty");
+      state.loading.active = false;
+      render();
+    }
+    if (!silent) toast("Collected snapshot could not be loaded.");
+  }
+}
+
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function runBacklogRefresh(org) {
+  setLoading(true, `Refreshing ${org}`, "Queueing the authenticated GitHub collector…");
+  try {
+    const response = await fetch("/api/backlog/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ org })
+    });
+    const request = await response.json();
+    if (!response.ok) throw new Error(request.error || "Could not queue the backlog refresh.");
+    toast(request.alreadyRunning ? "A backlog scan is already running…" : "Fresh GitHub backlog scan queued…");
+
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await wait(2_000);
+      const statusResponse = await fetch("/api/backlog/refresh/status");
+      if (statusResponse.status === 404) continue;
+      const status = await statusResponse.json();
+      if (!statusResponse.ok) throw new Error(status.error || "Could not read refresh status.");
+      if (status.state === "running") {
+        setLoading(true, `Refreshing ${status.org || request.org}`, "Collecting stale issues, authored PRs, review requests, comments, and scores…");
+      } else {
+        setLoading(true, `Refreshing ${request.org}`, "Waiting for the collector to start…");
+      }
+
+      const matchesRequest = request.requestId && status.completedRequestId === request.requestId;
+      const completedExistingRun = !request.requestId && status.lastCompletedAt && status.lastCompletedAt !== request.baselineCompletedAt;
+      if (matchesRequest || completedExistingRun) {
+        await Promise.all([
+          loadLatestSnapshot({ silent: true, org: request.org }),
+          loadLatestTestHealth({ silent: true, org: request.org }),
+          loadLatestContainerSecurity({ silent: true, org: request.org }),
+          loadContainerScanStatus({ silent: true, syncEditor: true, org: request.org })
+        ]);
+        return { org: request.org, completed: true };
+      }
+      if (request.requestId && status.failedRequestId === request.requestId) {
+        throw new Error(status.lastError || "The backlog refresh failed.");
+      }
+      if (!request.requestId && status.state === "error") {
+        throw new Error(status.lastError || "The running backlog refresh failed.");
+      }
+      if (status.state === "deferred" && (!request.requestId || status.activeRequestId === request.requestId)) {
+        const retry = status.nextRunAt ? ` Retry ${relativeTimeFuture(status.nextRunAt)}.` : "";
+        return { org: request.org, deferred: true, message: `GitHub rate budget is protected, so this organization is queued but not saved yet.${retry}` };
+      }
+    }
+    throw new Error("The refresh is still running. The dashboard will load it automatically when ready.");
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function requestBacklogRefresh() {
+  const button = byId("refreshButton");
+  button.disabled = true;
+  button.classList.add("refreshing");
+  button.setAttribute("aria-busy", "true");
+  button.title = "Refreshing stale issues, PRs, and reviews…";
+
+  try {
+    const result = await runBacklogRefresh(state.org || state.data.org);
+    if (result.deferred) return void toast(result.message);
+    toast(`Backlog refreshed · ${state.data.summary.totalActions} current actions`);
+  } catch (error) {
+    console.warn(error.message);
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+    button.classList.remove("refreshing");
+    button.removeAttribute("aria-busy");
+    button.title = "Refresh stale issues, PRs, and reviews now";
+  }
+}
+
+function relativeTimeFuture(value) {
+  const minutes = Math.max(1, Math.ceil((new Date(value).getTime() - Date.now()) / 60000));
+  return minutes < 60 ? `in ${minutes}m` : `in ${Math.ceil(minutes / 60)}h`;
+}
+
+async function loadLatestTestHealth({ silent = false, org = state.org } = {}) {
+  try {
+    const query = org ? `?org=${encodeURIComponent(org)}` : "";
+    const validatingCurrentOrg = !org || String(state.testHealth?.org || state.data.org || "").toLowerCase() === String(org).toLowerCase();
+    const headers = validatingCurrentOrg && state.reportEtags.testHealth
+      ? { "If-None-Match": state.reportEtags.testHealth }
+      : {};
+    const response = await fetch(`/api/test-health/latest${query}`, { headers });
+    if (response.status === 304) return state.testHealth;
+    if (response.status === 404) return void renderTestHealth();
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not read the test-health audit.");
+    const changed = !sameReport(state.testHealth, data);
+    if (changed) {
+      state.testHealth = data;
+      renderTestHealth();
+      renderRepositories();
+    }
+    state.reportEtags.testHealth = response.headers.get("etag");
+    persistReportCache();
+    return state.testHealth;
+  } catch (error) {
+    console.warn(error.message);
+    if (!silent) toast("Test-health audit could not be loaded.");
+  }
+}
+
+async function loadTestHealthAuditStatus({ silent = true, syncEditor = false, org = state.org || state.data.org } = {}) {
+  if (!org || org === "GitHub") return;
+  const previous = state.testHealthAudit.request;
+  try {
+    const response = await fetch(`/api/test-health/audit?org=${encodeURIComponent(org)}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not read the test-health audit status.");
+    state.testHealthAudit = { ...data, loaded: true };
+    renderTestHealthAuditStatus({ syncEditor: syncEditor || !previous });
+    const completedNow = data.request?.status === "completed"
+      && (previous?.id !== data.request.id || previous?.status !== "completed");
+    if (completedNow) await loadLatestTestHealth({ silent: true, org });
+    return data;
+  } catch (error) {
+    console.warn(error.message);
+    if (!silent) toast(error.message);
+  }
+}
+
+async function saveTestHealthAuditSchedule(event) {
+  event?.preventDefault();
+  const button = byId("saveTestHealthAuditSchedule");
+  button.disabled = true;
+  button.textContent = "Saving…";
+  try {
+    const org = state.org || state.data.org;
+    const response = await fetch(`/api/test-health/audit/schedule?org=${encodeURIComponent(org)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: byId("testHealthAuditEnabled").checked,
+        time: byId("testHealthAuditTime").value,
+        timezone: byId("testHealthAuditTimezone").value
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not save the audit schedule.");
+    state.testHealthAudit.schedule = data.schedule;
+    renderTestHealthAuditStatus({ syncEditor: true });
+    toast(data.schedule.enabled
+      ? `Daily audit saved · ${data.schedule.time} · ${data.schedule.timezone}`
+      : "Daily test-health audit disabled.");
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.textContent = "Save schedule";
+    applyTestHealthAuditAccess();
+  }
+}
+
+async function runTestHealthAuditNow() {
+  const button = byId("runTestHealthAudit");
+  button.disabled = true;
+  button.textContent = "Queueing…";
+  try {
+    const org = state.org || state.data.org;
+    const response = await fetch(`/api/test-health/audit?org=${encodeURIComponent(org)}`, { method: "POST" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not queue the test-health audit.");
+    state.testHealthAudit.request = data.request;
+    state.testHealthAudit.loaded = true;
+    renderTestHealthAuditStatus();
+    toast(data.queued ? "Strict test-health audit queued." : "An audit is already queued or running.");
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    applyTestHealthAuditAccess();
+  }
+}
+
+async function loadLatestContainerSecurity({ silent = false, org = state.org } = {}) {
+  if (!org || org === "GitHub") return null;
+  try {
+    const validatingCurrentOrg = String(state.containerSecurity?.org || state.data.org || "").toLowerCase() === String(org).toLowerCase();
+    const headers = validatingCurrentOrg && state.reportEtags.containerSecurity
+      ? { "If-None-Match": state.reportEtags.containerSecurity }
+      : {};
+    const response = await fetch(`/api/container-security/latest?org=${encodeURIComponent(org)}`, { headers });
+    if (response.status === 304) return state.containerSecurity;
+    if (response.status === 404) {
+      if (state.containerSecurity?.org?.toLowerCase() !== org.toLowerCase()) state.containerSecurity = null;
+      renderContainerSecurity();
+      renderRepositories();
+      return null;
+    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not read the container-security scan.");
+    const changed = !sameReport(state.containerSecurity, data);
+    state.reportEtags.containerSecurity = response.headers.get("etag");
+    if (changed) {
+      state.containerSecurity = data;
+      renderContainerSecurity();
+      renderRepositories();
+    }
+    return state.containerSecurity;
+  } catch (error) {
+    console.warn(error.message);
+    if (!silent) toast("Container-security results could not be loaded.");
+    return null;
+  }
+}
+
+async function loadContainerScanStatus({ silent = true, syncEditor = false, org = state.org || state.data.org } = {}) {
+  if (!org || org === "GitHub") return null;
+  const previous = state.containerScan.request;
+  try {
+    const response = await fetch(`/api/container-security/scan?org=${encodeURIComponent(org)}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not read the container scan status.");
+    state.containerScan = { ...data, loaded: true };
+    renderContainerScanStatus({ syncEditor: syncEditor || !previous });
+    const completedNow = data.request?.status === "completed"
+      && (previous?.id !== data.request.id || previous?.status !== "completed");
+    const progressChanged = data.request?.status === "running"
+      && (previous?.id !== data.request.id || previous?.progress?.current !== data.request.progress?.current);
+    if (completedNow || progressChanged) await loadLatestContainerSecurity({ silent: true, org });
+    return data;
+  } catch (error) {
+    console.warn(error.message);
+    if (!silent) toast(error.message);
+    return null;
+  }
+}
+
+async function saveContainerScanSchedule(event) {
+  event?.preventDefault();
+  const button = byId("saveContainerScanSchedule");
+  button.disabled = true;
+  button.textContent = "Saving…";
+  try {
+    const org = state.org || state.data.org;
+    const response = await fetch(`/api/container-security/scan/schedule?org=${encodeURIComponent(org)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: byId("containerScanEnabled").checked,
+        time: byId("containerScanTime").value,
+        timezone: byId("containerScanTimezone").value
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not save the container scan schedule.");
+    state.containerScan.schedule = data.schedule;
+    state.containerScan.loaded = true;
+    renderContainerScanStatus({ syncEditor: true });
+    toast(data.schedule.enabled
+      ? `Daily GHCR scan saved · ${data.schedule.time} · ${data.schedule.timezone}`
+      : "Daily GHCR scan disabled.");
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.textContent = "Save schedule";
+    applyContainerScanAccess();
+  }
+}
+
+async function runContainerScanNow() {
+  const button = byId("runContainerScan");
+  button.disabled = true;
+  button.textContent = "Queueing…";
+  try {
+    const org = state.org || state.data.org;
+    const packageName = byId("containerScanPackage").value || null;
+    const response = await fetch(`/api/container-security/scan?org=${encodeURIComponent(org)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ packageName })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not queue the GHCR scan.");
+    state.containerScan.request = data.request;
+    state.containerScan.loaded = true;
+    renderContainerScanStatus();
+    toast(data.queued
+      ? (packageName ? `Trivy scan queued for ${packageName}.` : "Deterministic Trivy scan queued for all packages.")
+      : "A container scan is already queued or running.");
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    applyContainerScanAccess();
+  }
+}
+
+async function loadPolicy() {
+  try {
+    const response = await fetch("/api/policy");
+    const policy = await response.json();
+    if (!response.ok) throw new Error(policy.error || "Could not load scoring policy.");
+    state.policy = policy;
+    render();
+  } catch (error) {
+    console.warn(error.message);
+  }
+}
+
+function exportCsv() {
+  const rows = [["owner","login","bucket","repository","number","title","age_days","age_basis","age_reference_at","severity","ghost","bot_touches","bot_actors","last_bot_touch","repo_policy","score","url"]];
+  visiblePeople().forEach((person) => person.items.forEach((item) => rows.push([
+    person.name, person.login, item.kind, item.repository, item.number, item.title, item.age,
+    item.ageBasis || "last_update", item.ageReferenceAt || item.updatedAt || "", item.level, item.ghost, item.interaction?.botTouches || 0,
+    (item.interaction?.botActors || []).map((actor) => `${actor.login}:${actor.count}`).join("|"),
+    item.interaction?.lastTargetBot?.at || "", item.repoPolicy?.tier || "standard", item.score, item.url
+  ])));
+  const csv = rows.map((row) => row.map((cell) => `"${String(cell).replaceAll('"','""')}"`).join(",")).join("\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "backlog-atlas-neglect-report.csv";
+  link.click();
+  URL.revokeObjectURL(url);
+  toast("Accountability exported. Conveniently portable.");
+}
+
+all("[data-filter]").forEach((button) => button.addEventListener("click", () => {
+  all("[data-filter]").forEach((entry) => entry.classList.remove("active"));
+  button.classList.add("active");
+  state.filter = button.dataset.filter;
+  renderPeople();
+}));
+byId("backlogSort").addEventListener("change", (event) => {
+  state.backlogSort = event.target.value;
+  renderPeople();
+});
+all("[data-ci-filter]").forEach((button) => button.addEventListener("click", () => {
+  all("[data-ci-filter]").forEach((entry) => entry.classList.remove("active"));
+  button.classList.add("active");
+  state.testHealthFilter = button.dataset.ciFilter;
+  renderTestHealth();
+}));
+all("[data-security-filter]").forEach((button) => button.addEventListener("click", () => {
+  all("[data-security-filter]").forEach((entry) => entry.classList.remove("active"));
+  button.classList.add("active");
+  state.containerSecurityFilter = button.dataset.securityFilter;
+  renderContainerSecurity();
+}));
+all("[data-repository-filter]").forEach((button) => button.addEventListener("click", () => {
+  all("[data-repository-filter]").forEach((entry) => entry.classList.remove("active"));
+  button.classList.add("active");
+  state.repositoryFilter = button.dataset.repositoryFilter;
+  renderRepositories();
+}));
+byId("repositorySort").addEventListener("change", (event) => {
+  state.repositorySort = event.target.value;
+  renderRepositories();
+});
+byId("testHealthAuditForm").addEventListener("submit", saveTestHealthAuditSchedule);
+byId("runTestHealthAudit").addEventListener("click", runTestHealthAuditNow);
+byId("containerScanForm").addEventListener("submit", saveContainerScanSchedule);
+byId("runContainerScan").addEventListener("click", runContainerScanNow);
+byId("containerScanPackage").addEventListener("change", applyContainerScanAccess);
+let searchRenderFrame = null;
+byId("searchInput").addEventListener("input", (event) => {
+  state.search = event.target.value;
+  if (searchRenderFrame !== null) cancelAnimationFrame(searchRenderFrame);
+  searchRenderFrame = requestAnimationFrame(() => {
+    searchRenderFrame = null;
+    renderSearchResults();
+  });
+});
+byId("searchInput").addEventListener("focus", () => {
+  if (state.search.trim()) renderSearchResults();
+});
+byId("searchResults").addEventListener("click", (event) => {
+  const person = event.target.closest("[data-search-person]");
+  if (person) {
+    closeSearch({ clear: true });
+    selectMember(person.dataset.searchPerson, { historyMode: "push" });
+    return;
+  }
+  const repository = event.target.closest("[data-search-repository]");
+  if (repository) {
+    closeSearch({ clear: true });
+    openRepositoryDetail(repository.dataset.searchRepository);
+    return;
+  }
+  if (event.target.closest("[data-search-item]")) closeSearch({ clear: true });
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!event.target.closest("#globalSearch")) closeSearch();
+});
+document.addEventListener("keydown", (event) => {
+  const input = byId("searchInput");
+  const panel = byId("searchResults");
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    input.focus();
+    if (state.search.trim()) renderSearchResults();
+    return;
+  }
+  if (event.key === "Escape" && !panel.hidden) {
+    event.preventDefault();
+    closeSearch();
+    input.focus();
+    return;
+  }
+  if (event.key === "ArrowDown" && event.target === input && !panel.hidden) {
+    event.preventDefault();
+    panel.querySelector(".search-result")?.focus();
+    return;
+  }
+  const current = event.target.closest?.(".search-result");
+  if (!current || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+  event.preventDefault();
+  const entries = [...panel.querySelectorAll(".search-result")];
+  const currentIndex = entries.indexOf(current);
+  const nextIndex = event.key === "ArrowDown"
+    ? (currentIndex + 1) % entries.length
+    : (currentIndex - 1 + entries.length) % entries.length;
+  entries[nextIndex]?.focus();
+});
+["openSettings","orgSwitcher"].forEach((id) => byId(id).addEventListener("click", openSettings));
+byId("settingsForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (state.adminSession.authenticated) loadLive();
+  else if (state.adminSession.configured) loginAdministrator();
+  else setupAdministrator();
+});
+byId("adminLoginButton").addEventListener("click", loginAdministrator);
+byId("adminSetupButton").addEventListener("click", setupAdministrator);
+byId("adminLogoutButton").addEventListener("click", logoutAdministrator);
+byId("saveGithubTokenButton").addEventListener("click", () => {
+  saveGithubAuth().catch(() => {});
+});
+byId("disconnectGithubButton").addEventListener("click", disconnectGithubAuth);
+all("[data-close-settings]").forEach((button) => button.addEventListener("click", () => {
+  byId("githubTokenInput").value = "";
+  byId("settingsDialog").close();
+}));
+byId("scheduleCard").addEventListener("click", openSchedule);
+byId("navSchedule").addEventListener("click", openSchedule);
+all("[data-schedule-day]").forEach((button) => button.addEventListener("click", () => {
+  updateScheduleEditor(button.dataset.scheduleDay, byId("scheduleTime").value, byId("scheduleTimezone").value);
+}));
+byId("scheduleTime").addEventListener("input", () => {
+  updateScheduleEditor(byId("scheduleDialog").dataset.day, byId("scheduleTime").value, byId("scheduleTimezone").value);
+});
+byId("scheduleTimezone").addEventListener("change", () => {
+  updateScheduleEditor(byId("scheduleDialog").dataset.day, byId("scheduleTime").value, byId("scheduleTimezone").value);
+});
+byId("scheduleForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveSchedule();
+});
+byId("saveChatWebhookButton").addEventListener("click", saveGoogleChatWebhook);
+byId("disconnectChatButton").addEventListener("click", disconnectGoogleChat);
+byId("testChatButton").addEventListener("click", sendGoogleChatTest);
+byId("sendChatOverallButton").addEventListener("click", sendGoogleChatOverall);
+byId("saveChatRecipientsButton").addEventListener("click", saveGoogleChatRecipients);
+byId("saveTelegramButton").addEventListener("click", saveTelegramConfig);
+byId("disconnectTelegramButton").addEventListener("click", disconnectTelegram);
+byId("testTelegramButton").addEventListener("click", sendTelegramTest);
+byId("sendTelegramOverallButton").addEventListener("click", sendTelegramOverall);
+byId("saveGmailButton").addEventListener("click", saveGmailConfig);
+byId("disconnectGmailButton").addEventListener("click", disconnectGmail);
+byId("testGmailButton").addEventListener("click", sendGmailTest);
+byId("sendGmailOverallButton").addEventListener("click", sendGmailOverall);
+all("[data-close-schedule]").forEach((button) => button.addEventListener("click", () => {
+  byId("chatWebhookInput").value = "";
+  byId("telegramBotTokenInput").value = "";
+  byId("gmailAppPasswordInput").value = "";
+  byId("scheduleDialog").close();
+}));
+byId("methodologyButton").addEventListener("click", openHelp);
+byId("navHelp").addEventListener("click", openHelp);
+all("[data-nav-scroll]").forEach((button) => button.addEventListener("click", () => {
+  setActiveNav(button.id);
+  byId(button.dataset.navScroll).scrollIntoView({ behavior: "smooth", block: "start" });
+  one(".sidebar").classList.remove("open");
+}));
+for (const dialogId of ["scheduleDialog", "methodologyDialog"]) {
+  byId(dialogId).addEventListener("close", updateActiveNavFromScroll);
+}
+let scrollSpyFrame = null;
+window.addEventListener("scroll", () => {
+  if (scrollSpyFrame !== null) return;
+  scrollSpyFrame = requestAnimationFrame(() => {
+    scrollSpyFrame = null;
+    if (!one("dialog[open]")) updateActiveNavFromScroll();
+  });
+}, { passive: true });
+byId("exportButton").addEventListener("click", exportCsv);
+byId("peopleList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-expand-key]");
+  if (!button) return;
+  const key = button.dataset.expandKey;
+  if (state.expandedBuckets.has(key)) state.expandedBuckets.delete(key);
+  else state.expandedBuckets.add(key);
+  renderPeople();
+});
+byId("membersGrid").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-member-login]");
+  if (!button) return;
+  selectMember(button.dataset.memberLogin, { historyMode: "push" });
+});
+byId("closeMemberDetail").addEventListener("click", () => {
+  byId("memberDetailDialog").close();
+});
+byId("repositoryRows").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-repository-name]");
+  if (!button) return;
+  openRepositoryDetail(button.dataset.repositoryName);
+});
+byId("repositoryDetail").addEventListener("click", (event) => {
+  if (!event.target.closest("[data-close-repository]")) return;
+  byId("repositoryDetailDialog").close();
+});
+byId("memberDetailDialog").addEventListener("close", () => {
+  state.selectedMemberLogin = null;
+  updatePersonUrl(null);
+  renderMembers();
+});
+byId("repositoryDetailDialog").addEventListener("close", () => {
+  state.selectedRepository = null;
+  renderRepositories();
+});
+for (const dialogId of ["memberDetailDialog", "repositoryDetailDialog"]) {
+  const dialog = byId(dialogId);
+  dialog.addEventListener("click", (event) => {
+    if (event.target !== dialog) return;
+    const bounds = dialog.getBoundingClientRect();
+    const inside = event.clientX >= bounds.left && event.clientX <= bounds.right
+      && event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+    if (!inside) dialog.close();
+  });
+}
+byId("refreshButton").addEventListener("click", requestBacklogRefresh);
+byId("mobileMenu").addEventListener("click", () => one(".sidebar").classList.toggle("open"));
+window.addEventListener("popstate", () => {
+  state.selectedMemberLogin = personLoginFromUrl();
+  renderMembers();
+});
+
+if (!hydrateReportCache()) render();
+populateTimezoneOptions(state.testHealthAudit.schedule.timezone, "testHealthAuditTimezone");
+Promise.allSettled([
+  loadPolicy(), loadLatestSnapshot({ fallbackToLatest: true }), loadLatestTestHealth(), loadLatestContainerSecurity(),
+  loadSchedule(), loadTestHealthAuditStatus({ syncEditor: true }), loadContainerScanStatus({ syncEditor: true }), loadAdminSession()
+]);
+setInterval(() => loadLatestTestHealth({ silent: true }), CI_REFRESH_INTERVAL);
+setInterval(() => loadLatestSnapshot({ silent: true }), BACKLOG_SNAPSHOT_POLL_INTERVAL);
+setInterval(() => loadTestHealthAuditStatus(), TEST_HEALTH_AUDIT_POLL_INTERVAL);
+setInterval(() => loadContainerScanStatus(), CONTAINER_SCAN_POLL_INTERVAL);

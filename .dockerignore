@@ -1,0 +1,10 @@
+.git
+.github
+.env
+.env.*
+node_modules
+npm-debug.log*
+previews
+test
+data/*.tmp
+data/*.partial

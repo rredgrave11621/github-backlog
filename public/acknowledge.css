@@ -1,0 +1,23 @@
+:root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #102c22; background: #eef4ed; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at top right, #dff5a9, transparent 36%), #eef4ed; }
+.ack-shell { width: min(620px, 100%); }
+.ack-card { background: #fff; border: 1px solid #cdd9ce; border-radius: 22px; padding: clamp(24px, 6vw, 44px); box-shadow: 0 24px 70px rgba(16, 44, 34, .12); }
+.eyebrow { margin: 0 0 12px; color: #527565; font: 700 12px/1.2 ui-monospace, monospace; letter-spacing: .14em; }
+h1 { margin: 0; color: #092d20; font-size: clamp(28px, 7vw, 42px); line-height: 1.05; letter-spacing: -.04em; }
+.description { margin: 18px 0 26px; color: #587064; line-height: 1.6; }
+dl { margin: 0 0 22px; border: 1px solid #dbe5dc; border-radius: 14px; overflow: hidden; }
+dl div { display: grid; grid-template-columns: 90px 1fr; gap: 16px; padding: 13px 16px; }
+dl div + div { border-top: 1px solid #e4ebe5; }
+dt { color: #72877d; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+.status { margin: 0 0 20px; padding: 14px 16px; border-radius: 12px; background: #ecf8d7; color: #244d24; line-height: 1.5; }
+.status.error { background: #fff0ec; color: #8d2d20; }
+.actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+button, .secondary { min-height: 44px; border-radius: 10px; padding: 0 18px; font: inherit; font-weight: 750; cursor: pointer; }
+button { border: 1px solid #0d4936; color: #fff; background: #0d4936; }
+button:hover:not(:disabled) { background: #156046; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+.secondary { display: inline-grid; place-items: center; border: 1px solid #cdd9ce; color: #173f31; text-decoration: none; background: #fff; }
+.note { margin: 22px 0 0; color: #789087; font-size: 12px; line-height: 1.55; }
+@media (max-width: 480px) { dl div { grid-template-columns: 1fr; gap: 4px; } .actions > * { width: 100%; } }
