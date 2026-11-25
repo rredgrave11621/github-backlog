@@ -140,7 +140,7 @@ test("selects the highest action count deterministically and renders only that p
   const message = buildGmailPersonBacklogMessage(report, person, {
     dashboardUrl: "https://backlog.example.com", timezone: "Asia/Ho_Chi_Minh", sample: true
   });
-  assert.match(message.subject, /SAMPLE · @bob weekly backlog · 5 actions/);
+  assert.equal(message.subject, "[Backlog Atlas] SAMPLE · Personal Report 03/09/2026");
   assert.match(message.text, /Assigned issues: 2/);
   assert.match(message.text, /Pending review requests: 1/);
   assert.match(message.text, /NUKE 2 \| CRIT 1 \| WARN 1 \| NEW 1/);
@@ -182,7 +182,7 @@ test("renders the manager summary as a score ranking with only one top item per 
   });
   assert.equal(message.memberCount, 2);
   assert.equal(message.actionCount, 4);
-  assert.match(message.subject, /SAMPLE · example manager summary · 2 members/);
+  assert.equal(message.subject, "[Backlog Atlas] SAMPLE · Report 03/09/2026");
   assert.ok(message.text.indexOf("@bob") < message.text.indexOf("@alice"));
   assert.match(message.text, /example\/web#8/);
   assert.match(message.text, /example\/api#4/);
@@ -200,7 +200,7 @@ test("renders an all-clear personal report for a manager with no open actions", 
   const message = buildGmailPersonBacklogMessage(backlog, {
     id: "manager", login: "manager", neglectScore: 0, items: []
   }, { dashboardUrl: "https://backlog.example.com" });
-  assert.match(message.subject, /@manager weekly backlog · 0 actions/);
+  assert.equal(message.subject, "[Backlog Atlas] Personal Report 03/09/2026");
   assert.match(message.text, /Open actions: 0/);
   assert.match(message.text, /Authored pull requests: 0/);
   assert.match(message.html, /All clear — no open backlog actions/);
