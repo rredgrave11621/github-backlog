@@ -13,7 +13,8 @@ import {
 } from "./lib/github-credentials.mjs";
 import { getAdminSession, loginAdmin, logoutAdmin, setupAdmin } from "./lib/admin-auth.mjs";
 import { summarizePeople } from "./lib/summaries.mjs";
-import { loadLatestSnapshot } from "./lib/snapshot-store.mjs";
+import { loadLatestSnapshot, loadSnapshotHistory } from "./lib/snapshot-store.mjs";
+import { buildMonthlyBacklogCalendar, calendarQueryWindow, validateCalendarRequest } from "./lib/backlog-calendar.mjs";
 import { publicPolicy } from "./lib/policy.mjs";
 import { loadLatestTestHealth } from "./lib/repo-test-health-store.mjs";
 import {
@@ -32,7 +33,7 @@ import {
 import { loadLatestCiInventory } from "./lib/ci-inventory-store.mjs";
 import { loadOrganizationRegistry, normalizeOrganization } from "./lib/organization-registry.mjs";
 import { defaultDeliverySchedule, validateDeliverySchedule } from "./lib/delivery-schedule.mjs";
-import { checkMariaDb, closeMariaDbPool, mariaDbRequired } from "./lib/mariadb.mjs";
+import { checkMariaDb, closeMariaDbPool, mariaDbConfigured, mariaDbRequired } from "./lib/mariadb.mjs";
 import {
   buildGoogleChatAcknowledgementConfirmation,
   buildGoogleChatLeaderboardMessage,
@@ -49,26 +50,19 @@ import {
   saveGoogleChatRecipients
 } from "./lib/google-chat-delivery-store.mjs";
 import {
-  buildTelegramAcknowledgementConfirmation,
-  buildTelegramOverallMessage,
-  readStoredTelegramConfig,
-  removeStoredTelegramConfig,
-  saveStoredTelegramConfig,
-  sendTelegramMessage,
-  storedTelegramStatus,
-  verifyTelegramConfig
-} from "./lib/telegram.mjs";
-import {
-  buildGmailAcknowledgementConfirmation,
-  buildGmailOverallMessage,
+  buildGmailManagerSummaryMessage,
+  buildGmailPersonBacklogMessage,
   readStoredGmailConfig,
   removeStoredGmailConfig,
+  resolveGmailConfigUpdate,
   saveStoredGmailConfig,
   sendGmailMessage,
+  selectHighestBacklogPerson,
   storedGmailStatus,
   verifyGmailConfig
 } from "./lib/gmail.mjs";
 import {
+  loadBacklogSummaryHistoryFromMariaDb,
   listOrganizationsFromMariaDb,
   loadDeliveryScheduleFromMariaDb,
   saveDeliveryScheduleToMariaDb
@@ -253,10 +247,8 @@ function githubAuthError(error) {
 }
 
 async function deliverAcknowledgementConfirmation(item, acknowledgement) {
-  const [webhook, telegram, gmail, recipients, schedule] = await Promise.all([
+  const [webhook, recipients, schedule] = await Promise.all([
     readStoredGoogleChatWebhook().catch(() => null),
-    readStoredTelegramConfig().catch(() => null),
-    readStoredGmailConfig().catch(() => null),
     listGoogleChatRecipients(item.org).catch(() => []),
     loadDeliveryScheduleFromMariaDb(item.org).catch(() => null)
   ]);
@@ -275,20 +267,6 @@ async function deliverAcknowledgementConfirmation(item, acknowledgement) {
       threadKey: item.threadKey || undefined,
       reply: Boolean(item.threadKey)
     })
-  });
-  if (telegram) {
-    const message = buildTelegramAcknowledgementConfirmation(item, acknowledgement, {
-      telegramUsername: recipient?.telegramUsername || "",
-      timezone
-    });
-    operations.push({
-      channel: "telegram",
-      promise: sendTelegramMessage(telegram, message.text, { replyMarkup: message.replyMarkup })
-    });
-  }
-  if (gmail) operations.push({
-    channel: "gmail",
-    promise: sendGmailMessage(gmail, buildGmailAcknowledgementConfirmation(item, acknowledgement, { timezone }))
   });
   const results = await Promise.allSettled(operations.map((entry) => entry.promise));
   return {
@@ -514,6 +492,35 @@ const server = createServer(async (request, response) => {
     }
   }
 
+  if (url.pathname === "/api/snapshot/calendar") {
+    try {
+      const org = url.searchParams.get("org")?.trim() || "";
+      const calendarRequest = validateCalendarRequest({
+        month: url.searchParams.get("month")?.trim(),
+        timeZone: url.searchParams.get("timezone")?.trim() || "UTC"
+      });
+      const window = calendarQueryWindow(calendarRequest.month);
+      let observations = await loadBacklogSummaryHistoryFromMariaDb({
+        org,
+        since: window.since,
+        until: window.until
+      });
+      if (!observations.length && !mariaDbConfigured()) {
+        observations = (await loadSnapshotHistory({ org, limit: 10_000, dataDirectory }))
+          .filter((snapshot) => {
+            const generatedAt = Date.parse(snapshot.generatedAt);
+            return generatedAt >= window.since.getTime() && generatedAt < window.until.getTime();
+          })
+          .map((snapshot) => ({ generatedAt: snapshot.generatedAt, summary: snapshot.summary }));
+      }
+      return json(response, 200, buildMonthlyBacklogCalendar(observations, calendarRequest));
+    } catch (error) {
+      return json(response, 400, {
+        error: error instanceof Error ? error.message : "Unable to build the backlog calendar."
+      });
+    }
+  }
+
   if (url.pathname === "/api/test-health/latest") {
     try {
       const report = await loadLatestTestHealth({ org: url.searchParams.get("org")?.trim() || "", dataDirectory });
@@ -660,11 +667,12 @@ const server = createServer(async (request, response) => {
         if (!await requireAdmin(request, response)) return;
         const schedule = validateDeliverySchedule(await readJsonBody(request));
         if (schedule.deliveryArmed || schedule.priorityRemindersEnabled) {
-          const [chatWebhook, telegram, gmail] = await Promise.all([
-            readStoredGoogleChatWebhook(), readStoredTelegramConfig(), readStoredGmailConfig()
-          ]);
-          if (!chatWebhook && !telegram && !gmail) {
-            return json(response, 409, { error: "Configure Google Chat, Telegram, or Gmail before enabling delivery or priority reminders." });
+          const [chatWebhook, gmail] = await Promise.all([readStoredGoogleChatWebhook(), readStoredGmailConfig()]);
+          if (schedule.deliveryArmed && !chatWebhook && !gmail) {
+            return json(response, 409, { error: "Configure Google Chat or Gmail before enabling weekly delivery." });
+          }
+          if (schedule.priorityRemindersEnabled && !chatWebhook) {
+            return json(response, 409, { error: "Configure Google Chat before enabling stale reminders. Gmail sends weekly personal summaries only." });
           }
         }
         await saveDeliveryScheduleToMariaDb(scheduleOrg, schedule);
@@ -697,9 +705,13 @@ const server = createServer(async (request, response) => {
       }
       await removeStoredGoogleChatWebhook();
       const existing = await loadDeliveryScheduleFromMariaDb(org);
-      const [telegram, gmail] = await Promise.all([readStoredTelegramConfig(), readStoredGmailConfig()]);
-      if (!telegram && !gmail && (existing?.deliveryArmed || existing?.priorityRemindersEnabled)) {
-        const schedule = validateDeliverySchedule({ ...existing, deliveryArmed: false, priorityRemindersEnabled: false });
+      const gmail = await readStoredGmailConfig();
+      if (existing?.priorityRemindersEnabled || (!gmail && existing?.deliveryArmed)) {
+        const schedule = validateDeliverySchedule({
+          ...existing,
+          deliveryArmed: gmail ? existing.deliveryArmed : false,
+          priorityRemindersEnabled: false
+        });
         await saveDeliveryScheduleToMariaDb(org, schedule);
         await writeJsonAtomic(deliverySchedulePath, schedule);
       }
@@ -718,7 +730,7 @@ const server = createServer(async (request, response) => {
       const recipients = await saveGoogleChatRecipients(org, body.recipients);
       return json(response, 200, { org, recipients });
     } catch (error) {
-      return json(response, 400, { error: error instanceof Error ? error.message : "Unable to save Google Chat recipients." });
+      return json(response, 400, { error: error instanceof Error ? error.message : "Unable to save delivery identity mappings." });
     }
   }
 
@@ -795,84 +807,6 @@ const server = createServer(async (request, response) => {
     }
   }
 
-  if (url.pathname === "/api/telegram") {
-    if (!["GET", "PUT", "DELETE"].includes(request.method)) return json(response, 405, { error: "Method not allowed." });
-    if (!await requireDeliverySettingsAdmin(request, response)) return;
-    const org = normalizeOrganization(url.searchParams.get("org")?.trim() || process.env.GITHUB_ORG || "");
-    try {
-      if (request.method === "GET") return json(response, 200, { org, ...await storedTelegramStatus() });
-      if (request.method === "PUT") {
-        const body = await readJsonBody(request, 8192);
-        const verified = await verifyTelegramConfig(body);
-        const status = await saveStoredTelegramConfig(verified.config);
-        return json(response, 200, { org, ...status, bot: verified.bot, chat: verified.chat });
-      }
-      await removeStoredTelegramConfig();
-      const existing = await loadDeliveryScheduleFromMariaDb(org);
-      const [chatWebhook, gmail] = await Promise.all([readStoredGoogleChatWebhook(), readStoredGmailConfig()]);
-      if (!chatWebhook && !gmail && (existing?.deliveryArmed || existing?.priorityRemindersEnabled)) {
-        const schedule = validateDeliverySchedule({ ...existing, deliveryArmed: false, priorityRemindersEnabled: false });
-        await saveDeliveryScheduleToMariaDb(org, schedule);
-        await writeJsonAtomic(deliverySchedulePath, schedule);
-      }
-      return json(response, 200, { org, configured: false, chatId: null, botUsername: null, chatTitle: null, updatedAt: null });
-    } catch (error) {
-      return json(response, 400, { error: error instanceof Error ? error.message : "Unable to update Telegram configuration." });
-    }
-  }
-
-  if (url.pathname === "/api/telegram/test") {
-    if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
-    if (!await requireDeliverySettingsAdmin(request, response)) return;
-    try {
-      const body = await readJsonBody(request, 4096);
-      const org = normalizeOrganization(body.org || process.env.GITHUB_ORG || "");
-      const config = await readStoredTelegramConfig();
-      if (!config) return json(response, 409, { error: "Save and verify the Telegram bot first." });
-      const result = await sendTelegramMessage(config, [
-        "🤖 <b>Backlog Atlas connection test</b>",
-        `Organization: <b>${org}</b>`,
-        "Telegram is connected. This test did not change the notification schedule."
-      ].join("\n"));
-      return json(response, 200, { delivered: true, org, messageId: result.message_id || null });
-    } catch (error) {
-      return json(response, 502, { error: error instanceof Error ? error.message : "Telegram test delivery failed." });
-    }
-  }
-
-  if (url.pathname === "/api/telegram/overall") {
-    if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
-    if (!await requireDeliverySettingsAdmin(request, response)) return;
-    try {
-      const body = await readJsonBody(request, 4096);
-      const org = normalizeOrganization(body.org || process.env.GITHUB_ORG || "");
-      const config = await readStoredTelegramConfig();
-      if (!config) return json(response, 409, { error: "Save and verify the Telegram bot first." });
-      const [backlog, testHealth, schedule, recipients] = await Promise.all([
-        loadLatestSnapshot({ org, dataDirectory }),
-        loadLatestTestHealth({ org, dataDirectory }),
-        loadDeliveryScheduleFromMariaDb(org),
-        listGoogleChatRecipients(org)
-      ]);
-      if (!backlog) return json(response, 404, { error: `No collected backlog snapshot is available for ${org}.` });
-      const message = buildTelegramOverallMessage(backlog, testHealth, {
-        dashboardUrl,
-        timezone: schedule?.timezone || defaultDeliverySchedule.timezone,
-        recipients
-      });
-      const result = await sendTelegramMessage(config, message.text, { replyMarkup: message.replyMarkup });
-      return json(response, 200, {
-        delivered: true,
-        org,
-        messageId: result.message_id || null,
-        snapshotGeneratedAt: backlog.generatedAt,
-        testHealthGeneratedAt: testHealth?.generatedAt || null
-      });
-    } catch (error) {
-      return json(response, 502, { error: error instanceof Error ? error.message : "Telegram overall report delivery failed." });
-    }
-  }
-
   if (url.pathname === "/api/gmail") {
     if (!["GET", "PUT", "DELETE"].includes(request.method)) return json(response, 405, { error: "Method not allowed." });
     if (!await requireDeliverySettingsAdmin(request, response)) return;
@@ -881,14 +815,16 @@ const server = createServer(async (request, response) => {
       if (request.method === "GET") return json(response, 200, { org, ...await storedGmailStatus() });
       if (request.method === "PUT") {
         const body = await readJsonBody(request, 8192);
-        const verified = await verifyGmailConfig(body);
-        const status = await saveStoredGmailConfig(verified);
-        return json(response, 200, { org, ...status });
+        const current = await readStoredGmailConfig();
+        const update = resolveGmailConfigUpdate(body, current);
+        const config = update.credentialsChanged ? await verifyGmailConfig(update.config) : update.config;
+        const status = await saveStoredGmailConfig(config);
+        return json(response, 200, { org, ...status, credentialsVerified: update.credentialsChanged });
       }
       await removeStoredGmailConfig();
       const existing = await loadDeliveryScheduleFromMariaDb(org);
-      const [chatWebhook, telegram] = await Promise.all([readStoredGoogleChatWebhook(), readStoredTelegramConfig()]);
-      if (!chatWebhook && !telegram && (existing?.deliveryArmed || existing?.priorityRemindersEnabled)) {
+      const chatWebhook = await readStoredGoogleChatWebhook();
+      if (!chatWebhook && (existing?.deliveryArmed || existing?.priorityRemindersEnabled)) {
         const schedule = validateDeliverySchedule({ ...existing, deliveryArmed: false, priorityRemindersEnabled: false });
         await saveDeliveryScheduleToMariaDb(org, schedule);
         await writeJsonAtomic(deliverySchedulePath, schedule);
@@ -899,7 +835,7 @@ const server = createServer(async (request, response) => {
     }
   }
 
-  if (url.pathname === "/api/gmail/test") {
+  if (url.pathname === "/api/gmail/person-sample") {
     if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
     if (!await requireDeliverySettingsAdmin(request, response)) return;
     try {
@@ -907,40 +843,50 @@ const server = createServer(async (request, response) => {
       const org = normalizeOrganization(body.org || process.env.GITHUB_ORG || "");
       const config = await readStoredGmailConfig();
       if (!config) return json(response, 409, { error: "Save and verify the Gmail account first." });
-      const result = await sendGmailMessage(config, {
-        subject: `[Backlog Atlas] Gmail connection test · ${org}`,
-        text: `Backlog Atlas Gmail connection test\nOrganization: ${org}\nGmail is connected. This test did not change the notification schedule.`,
-        html: `<div style="font-family:Arial,sans-serif;max-width:620px"><h2>📨 Backlog Atlas connection test</h2><p>Organization: <b>${org}</b></p><p>Gmail is connected. This test did not change the notification schedule.</p></div>`
-      });
-      return json(response, 200, { delivered: true, org, messageId: result.messageId || null, recipientEmail: config.recipientEmail });
-    } catch (error) {
-      return json(response, 502, { error: error instanceof Error ? error.message : "Gmail test delivery failed." });
-    }
-  }
-
-  if (url.pathname === "/api/gmail/overall") {
-    if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
-    if (!await requireDeliverySettingsAdmin(request, response)) return;
-    try {
-      const body = await readJsonBody(request, 4096);
-      const org = normalizeOrganization(body.org || process.env.GITHUB_ORG || "");
-      const config = await readStoredGmailConfig();
-      if (!config) return json(response, 409, { error: "Save and verify the Gmail account first." });
-      const [backlog, testHealth, schedule] = await Promise.all([
+      const [backlog, schedule] = await Promise.all([
         loadLatestSnapshot({ org, dataDirectory }),
-        loadLatestTestHealth({ org, dataDirectory }),
         loadDeliveryScheduleFromMariaDb(org)
       ]);
       if (!backlog) return json(response, 404, { error: `No collected backlog snapshot is available for ${org}.` });
-      const result = await sendGmailMessage(config, buildGmailOverallMessage(backlog, testHealth, {
-        dashboardUrl, timezone: schedule?.timezone || defaultDeliverySchedule.timezone
+      const person = selectHighestBacklogPerson(backlog);
+      if (!person) return json(response, 404, { error: `No human-owned open backlog is available for ${org}.` });
+      const result = await sendGmailMessage(config, buildGmailPersonBacklogMessage(backlog, person, {
+        dashboardUrl, timezone: schedule?.timezone || defaultDeliverySchedule.timezone, sample: true
       }));
       return json(response, 200, {
         delivered: true, org, messageId: result.messageId || null, recipientEmail: config.recipientEmail,
-        snapshotGeneratedAt: backlog.generatedAt, testHealthGeneratedAt: testHealth?.generatedAt || null
+        githubLogin: person.login || person.id, actionCount: person.items.length,
+        snapshotGeneratedAt: backlog.generatedAt
       });
     } catch (error) {
-      return json(response, 502, { error: error instanceof Error ? error.message : "Gmail overall report delivery failed." });
+      return json(response, 502, { error: error instanceof Error ? error.message : "Gmail personal sample delivery failed." });
+    }
+  }
+
+  if (url.pathname === "/api/gmail/manager-sample") {
+    if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+    if (!await requireDeliverySettingsAdmin(request, response)) return;
+    try {
+      const body = await readJsonBody(request, 4096);
+      const org = normalizeOrganization(body.org || process.env.GITHUB_ORG || "");
+      const config = await readStoredGmailConfig();
+      if (!config) return json(response, 409, { error: "Save and verify the Gmail account first." });
+      const [backlog, schedule] = await Promise.all([
+        loadLatestSnapshot({ org, dataDirectory }),
+        loadDeliveryScheduleFromMariaDb(org)
+      ]);
+      if (!backlog) return json(response, 404, { error: `No collected backlog snapshot is available for ${org}.` });
+      const message = buildGmailManagerSummaryMessage(backlog, {
+        dashboardUrl, timezone: schedule?.timezone || defaultDeliverySchedule.timezone, sample: true
+      });
+      const result = await sendGmailMessage(config, message);
+      return json(response, 200, {
+        delivered: true, org, messageId: result.messageId || null, recipientEmail: config.recipientEmail,
+        memberCount: message.memberCount, actionCount: message.actionCount,
+        snapshotGeneratedAt: backlog.generatedAt
+      });
+    } catch (error) {
+      return json(response, 502, { error: error instanceof Error ? error.message : "Gmail manager sample delivery failed." });
     }
   }
 
@@ -1033,7 +979,11 @@ const server = createServer(async (request, response) => {
     }
   }
 
-  const requested = url.pathname === "/" ? "index.html" : url.pathname === "/acknowledge" ? "acknowledge.html" : url.pathname.slice(1);
+  const normalizedPath = url.pathname === "/" ? "/" : url.pathname.replace(/\/+$/, "");
+  const dashboardRoutes = new Set(["/", "/organization", "/repository-health", "/settings"]);
+  const requested = dashboardRoutes.has(normalizedPath)
+    ? "index.html"
+    : normalizedPath === "/acknowledge" ? "acknowledge.html" : normalizedPath.slice(1);
   const safePath = normalize(requested).replace(/^(\.\.(\/|\\|$))+/, "");
   const filePath = join(root, safePath);
 

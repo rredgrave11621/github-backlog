@@ -16,7 +16,7 @@ x-mariadb-environment: &mariadb-environment
 # - backlog-atlas-ci-refresh: five-minute GitHub Actions workflow inventory collector
 # - backlog-atlas-test-health-audit: manual + configurable daily strict test execution audit
 # - backlog-atlas-trivy-scan: first-run + manual + configurable daily GHCR vulnerability scan
-# - backlog-atlas-notification-delivery: scheduled Google Chat + Telegram + Gmail delivery
+# - backlog-atlas-notification-delivery: scheduled Google Chat + Gmail delivery
 # - backlog-atlas-report-runner: optional one-shot full backlog + test-health report cycle
 services:
   mariadb:
@@ -229,7 +229,6 @@ services:
       <<: *mariadb-environment
       GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
       GOOGLE_CHAT_WEBHOOK_FILE: /app/data/google-chat-webhook
-      TELEGRAM_CONFIG_FILE: /app/data/telegram.json
       GMAIL_CONFIG_FILE: /app/data/gmail.json
       NOTIFICATION_POLL_SECONDS: "${NOTIFICATION_POLL_SECONDS:-30}"
       NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES: "${NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES:-30}"
@@ -248,6 +247,23 @@ services:
       - run
       - notification-delivery
     restart: unless-stopped
+
+  db-compact:
+    container_name: backlog-atlas-db-compact
+    image: backlog-atlas:local
+    profiles:
+      - maintenance
+    environment:
+      <<: *mariadb-environment
+      MARIADB_COMPACTION_BATCH_SIZE: "${MARIADB_COMPACTION_BATCH_SIZE:-25}"
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    command:
+      - npm
+      - run
+      - db:compact
+    restart: "no"
 
 volumes:
   backlog-data:

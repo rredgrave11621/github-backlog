@@ -13,18 +13,16 @@
   <body>
     <div class="app-shell">
       <aside class="sidebar">
-        <a class="brand" href="#" aria-label="Backlog Atlas home">
+        <a class="brand" href="/" aria-label="Backlog Atlas home">
           <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
           <span>Backlog<br>Atlas</span>
         </a>
 
         <nav class="primary-nav" aria-label="Primary navigation">
           <button class="nav-item" id="navNeglect" data-nav-scroll="neglectOverview"><span>⌁</span> Neglect report</button>
-          <button class="nav-item" id="navPeople" data-nav-scroll="membersSection"><span>◎</span> People</button>
-          <button class="nav-item" id="navRepositories" data-nav-scroll="repositoriesSection"><span>▦</span> Repositories</button>
-          <button class="nav-item" id="navCi" data-nav-scroll="ciInventorySection"><span>✓</span> Test health</button>
-          <button class="nav-item" id="navSecurity" data-nav-scroll="containerSecuritySection"><span>⬡</span> Image security</button>
-          <button class="nav-item" id="navSchedule"><span>◷</span> Schedule</button>
+          <button class="nav-item" id="navOrganization"><span>▦</span> Organization</button>
+          <button class="nav-item" id="navHealth"><span>◈</span> Repository health</button>
+          <button class="nav-item" id="navSettings"><span>⚙</span> Settings</button>
           <button class="nav-item" id="navHelp"><span>?</span> Help</button>
         </nav>
 
@@ -75,12 +73,6 @@
               <h1>The work isn’t aging.<br>It’s fermenting.</h1>
               <p class="lede">Three queues per person, one auditable neglect score, and no more pretending the bot comment counts as a human response.</p>
             </div>
-            <!-- Temporarily hidden: automatic refresh keeps the dashboard current; retain the element so schedule configuration can be restored without changing its logic. -->
-            <button class="schedule-card" id="scheduleCard" hidden>
-              <span class="schedule-icon">◷</span>
-              <span><small>Weekly delivery</small><strong id="scheduleCardValue">Monday · 09:00</strong><em id="scheduleCardZone">Asia/Ho_Chi_Minh</em></span>
-              <b>→</b>
-            </button>
           </div>
 
           <section class="metric-grid" aria-label="Report summary">
@@ -127,7 +119,23 @@
             <span class="audit-note" id="auditNote"></span>
           </section>
 
-          <section class="report-panel members-panel" id="membersSection" data-nav-section="navPeople">
+          <section class="organization-page" id="organizationPage" aria-labelledby="organizationHeading" hidden>
+            <div class="workspace-page-head">
+              <div>
+                <p class="kicker"><span></span> Organization</p>
+                <h1 id="organizationHeading">People and repositories</h1>
+                <p>One directory for active GitHub members, repository ownership, backlog totals, test health, and image risk.</p>
+              </div>
+              <div class="workspace-page-actions">
+                <div class="workspace-page-jumps" role="group" aria-label="Organization sections">
+                  <button type="button" data-organization-scroll="membersSection">People</button>
+                  <button type="button" data-organization-scroll="repositoriesSection">Repositories</button>
+                </div>
+                <button type="button" class="secondary" data-close-organization-page>← Back to dashboard</button>
+              </div>
+            </div>
+
+          <section class="report-panel members-panel workspace-page-subsection" id="membersSection">
             <div class="report-toolbar">
               <div>
                 <p class="kicker"><span></span> Organization directory</p>
@@ -142,7 +150,7 @@
             </div>
           </section>
 
-          <section class="report-panel repositories-panel" id="repositoriesSection" data-nav-section="navRepositories">
+          <section class="report-panel repositories-panel workspace-page-subsection" id="repositoriesSection">
             <div class="report-toolbar">
               <div>
                 <p class="kicker"><span></span> Organization inventory</p>
@@ -176,6 +184,30 @@
               <span>Refresh the organization to collect every repository visible to the GitHub token.</span>
             </div>
           </section>
+          </section>
+
+          <section class="report-panel neglect-heatmap-panel" id="neglectHeatmapSection" aria-labelledby="neglectHeatmapHeading">
+            <div class="report-toolbar neglect-heatmap-toolbar">
+              <div>
+                <p class="kicker"><span></span> Daily backlog history</p>
+                <h2 id="neglectHeatmapHeading">Monthly severity heat map</h2>
+                <p class="heatmap-description" id="calendarHeatmapStatus">Loading daily observations…</p>
+              </div>
+              <div class="calendar-month-control" role="group" aria-label="Choose heat map month">
+                <button type="button" id="calendarPreviousMonth" aria-label="Previous month">←</button>
+                <strong id="calendarMonthLabel">—</strong>
+                <button type="button" id="calendarNextMonth" aria-label="Next month">→</button>
+              </div>
+            </div>
+            <div class="calendar-heatmap" id="calendarHeatmap" aria-label="Daily backlog severity matrix">
+              <div class="calendar-matrix" id="calendarHeatmapDays" role="grid" aria-label="Severity by day of month"></div>
+            </div>
+            <div class="calendar-day-detail" id="calendarDayDetail" aria-live="polite" hidden></div>
+            <div class="heatmap-legend" aria-label="Heat map legend">
+              <span>Fewer actions</span><i class="heatmap-gradient" aria-hidden="true"></i><span>More actions</span>
+              <span class="heatmap-missing-key"><i></i>No snapshot</span>
+            </div>
+          </section>
 
           <section class="report-panel" id="peopleSection" data-nav-section="navNeglect">
             <div class="report-toolbar">
@@ -206,7 +238,23 @@
             <div class="empty-state" id="emptyState" hidden><span>⌕</span><h3 id="emptyStateTitle">Loading the latest collected report…</h3></div>
           </section>
 
-          <section class="report-panel test-health-panel" id="ciInventorySection" data-nav-section="navCi">
+          <section class="repository-health-section" id="repositoryHealthSection" aria-labelledby="repositoryHealthHeading" hidden>
+            <div class="workspace-page-head">
+              <div>
+                <p class="kicker"><span></span> Repository health</p>
+                <h1 id="repositoryHealthHeading">Test execution and image security</h1>
+                <p>One deterministic view of whether repository tests run and what Trivy finds in published GHCR images.</p>
+              </div>
+              <div class="workspace-page-actions">
+                <div class="workspace-page-jumps" role="group" aria-label="Repository health sections">
+                  <button type="button" data-health-scroll="ciInventorySection">Test health</button>
+                  <button type="button" data-health-scroll="containerSecuritySection">Image security</button>
+                </div>
+                <button type="button" class="secondary" data-close-health-page>← Back to dashboard</button>
+              </div>
+            </div>
+
+          <section class="report-panel test-health-panel workspace-page-subsection" id="ciInventorySection">
             <div class="report-toolbar">
               <div>
                 <p class="kicker"><span></span> Deterministic test execution audit</p>
@@ -258,7 +306,7 @@
             </div>
           </section>
 
-          <section class="report-panel test-health-panel container-security-panel" id="containerSecuritySection" data-nav-section="navSecurity">
+          <section class="report-panel test-health-panel container-security-panel workspace-page-subsection" id="containerSecuritySection">
             <div class="report-toolbar">
               <div>
                 <p class="kicker"><span></span> Deterministic GHCR vulnerability scan</p>
@@ -291,11 +339,10 @@
               </label>
               <label class="test-health-daily-toggle">
                 <input type="checkbox" id="containerScanEnabled">
-                <span><strong>Daily scan</strong><small>One scan per local day</small></span>
+                <span><strong>Auto rescan</strong><small>One expired package at a time</small></span>
               </label>
-              <label><span>Time</span><input type="time" id="containerScanTime" value="03:30" required></label>
-              <label class="test-health-timezone"><span>Timezone</span><select id="containerScanTimezone"></select></label>
-              <button type="submit" class="secondary-action" id="saveContainerScanSchedule">Save schedule</button>
+              <label class="container-scan-cooldown"><span>Cooldown (hours)</span><input type="number" id="containerScanCooldownHours" value="12" min="1" max="168" step="1" required></label>
+              <button type="submit" class="secondary-action" id="saveContainerScanSchedule">Save policy</button>
               <button type="button" class="primary-action" id="runContainerScan">Scan all GHCR</button>
             </form>
             <div class="test-health-metrics container-security-metrics" id="containerSecurityMetrics" hidden>
@@ -312,10 +359,11 @@
             </div>
             <div class="test-health-table-wrap" id="containerSecurityTableWrap" hidden>
               <table class="test-health-table container-security-table">
-                <thead><tr><th>Package</th><th>Repository</th><th>Tags</th><th>Digest</th><th>Critical</th><th>High</th><th>High/Crit fixable</th><th>Risk</th></tr></thead>
+                <thead><tr><th>Package</th><th>Repository</th><th>Tags</th><th>Digest</th><th>Critical</th><th>High</th><th>High/Crit fixable</th><th>Freshness</th><th>Risk</th><th>Details</th></tr></thead>
                 <tbody id="containerSecurityRows"></tbody>
               </table>
             </div>
+          </section>
           </section>
 
           <footer>
@@ -386,9 +434,9 @@
       </form>
     </dialog>
 
-    <dialog id="scheduleDialog" class="schedule-dialog">
-      <form method="dialog" id="scheduleForm">
-        <div class="dialog-head"><div><span>AUTOMATION</span><h2>Delivery schedule</h2></div><button type="button" data-close-schedule aria-label="Close schedule dialog">×</button></div>
+    <section id="settingsPage" class="settings-page" aria-labelledby="deliverySettingsHeading" hidden>
+      <form id="scheduleForm" class="settings-page-form">
+        <div class="settings-page-head"><div><span>SETTINGS</span><h1 id="deliverySettingsHeading">Automation &amp; delivery</h1></div><button type="button" class="secondary" data-close-settings-page>← Back to dashboard</button></div>
         <p>Choose the weekly report time and timezone. Priority reminders run only Monday–Friday, 08:00–17:30 in this timezone.</p>
         <div class="schedule-editor">
           <fieldset>
@@ -408,27 +456,13 @@
             <label class="timezone-picker"><span>Timezone</span><select id="scheduleTimezone" required><option value="Asia/Ho_Chi_Minh">Asia/Ho_Chi_Minh</option></select><small id="scheduleTimezoneHint">Report timestamps use this timezone.</small></label>
           </div>
           <label class="delivery-toggle"><input id="scheduleArmed" type="checkbox"><span><strong>Enable scheduled report delivery</strong><small>The worker sends once on the selected weekday through every configured channel.</small></span></label>
-          <label class="delivery-toggle priority-reminder-toggle"><input id="priorityRemindersEnabled" type="checkbox"><span><strong>Enable stale reminders</strong><small>Workdays 08:00–17:30 · up to two WARN digests weekly · CRIT every 2 hours · NUKE every 1 hour.</small></span></label>
+          <label class="delivery-toggle priority-reminder-toggle"><input id="priorityRemindersEnabled" type="checkbox"><span><strong>Enable Google Chat stale reminders</strong><small>Chat only · workdays 08:00–17:30 · WARN up to twice weekly · CRIT every 2 hours · NUKE every 1 hour. Gmail remains weekly-only.</small></span></label>
         </div>
         <div class="schedule-detail">
           <div><small>CADENCE</small><strong id="scheduleCadence">Every Monday</strong><span id="scheduleDetailTime">09:00 · Asia/Ho_Chi_Minh</span></div>
-          <div><small>DELIVERY</small><strong>Chat + Telegram + Gmail</strong><span>Every configured channel</span></div>
+          <div><small>DELIVERY</small><strong>Google Chat + Gmail</strong><span>Every configured channel</span></div>
           <div><small>CONTENT</small><strong>Both reports</strong><span>Backlog + test execution audit</span></div>
         </div>
-        <section class="chat-delivery-card telegram-delivery-card" aria-labelledby="telegramHeading">
-          <div class="github-auth-heading">
-            <div><span id="telegramMethodLabel">TELEGRAM · PENDING BOT</span><strong id="telegramHeading">Bot delivery</strong></div>
-            <div class="github-auth-status checking" id="telegramStatus"><i></i><span><b>Checking…</b><small>Server-side credential status</small></span></div>
-          </div>
-          <p class="channel-note">Create the bot with <code>@BotFather</code>, add it to the destination chat, and use the numeric chat ID. For a private chat, send <code>/start</code> to the bot first. Saving verifies both the token and chat without posting.</p>
-          <div class="telegram-config-grid">
-            <label><span>Bot token</span><input class="secret-input" id="telegramBotTokenInput" type="password" placeholder="123456789:********************" autocomplete="new-password" autocapitalize="none" spellcheck="false"><small>Masked and stored only in the private Docker data volume.</small></label>
-            <label><span>Chat ID</span><input id="telegramChatIdInput" type="text" placeholder="-1001234567890" autocomplete="off" autocapitalize="none" spellcheck="false"><small>Group/private numeric ID, or a public <code>@channel</code> username.</small></label>
-          </div>
-          <div class="github-auth-actions"><button type="button" class="secondary" id="disconnectTelegramButton" hidden>Disconnect</button><button type="button" class="secondary" id="testTelegramButton">Send test</button><button type="button" class="secondary" id="sendTelegramOverallButton">Send overall report</button><button type="button" class="secondary auth-save" id="saveTelegramButton">Save & verify</button></div>
-          <div class="chat-delivery-history" id="telegramTestResult">No Telegram test has been sent.</div>
-          <p class="form-error" id="telegramError"></p>
-        </section>
         <section class="chat-delivery-card" aria-labelledby="chatDeliveryHeading">
           <div class="github-auth-heading">
             <div><span id="chatMethodLabel">GOOGLE CHAT · PENDING WEBHOOK</span><strong id="chatDeliveryHeading">Space delivery</strong></div>
@@ -444,29 +478,31 @@
             <div><span id="gmailMethodLabel">GMAIL · PENDING ACCOUNT</span><strong id="gmailHeading">Email delivery</strong></div>
             <div class="github-auth-status checking" id="gmailStatus"><i></i><span><b>Checking…</b><small>Server-side credential status</small></span></div>
           </div>
-          <p class="channel-note">Use a Google account with 2-Step Verification and a 16-character App Password. Verification signs in to Gmail SMTP without sending; the test button sends one email to the report recipient.</p>
+          <p class="channel-note">Use a Google account with 2-Step Verification and a 16-character App Password. Developers receive one personal report card; managers receive two emails—the organization ranking and their own personal report card. Gmail never sends stale reminders.</p>
           <div class="gmail-config-grid">
             <label><span>Google account</span><input id="gmailSenderInput" type="email" placeholder="backlog-bot@company.com" autocomplete="username" autocapitalize="none" spellcheck="false"><small>The From address and Gmail SMTP username.</small></label>
-            <label><span>App Password</span><input class="secret-input" id="gmailAppPasswordInput" type="password" placeholder="****************" autocomplete="new-password" autocapitalize="none" spellcheck="false"><small>Masked and stored only in the private Docker data volume.</small></label>
-            <label><span>Report recipient</span><input id="gmailRecipientInput" type="email" placeholder="engineering@company.com" autocomplete="off" autocapitalize="none" spellcheck="false"><small>Test, weekly report, and reminder emails are sent here.</small></label>
+            <label><span>App Password</span><input class="secret-input" id="gmailAppPasswordInput" type="password" placeholder="****************" autocomplete="new-password" autocapitalize="none" spellcheck="false"><small>Leave blank to keep the connected credential. Required only for first setup or changing the sender.</small></label>
+            <label><span>Sample recipient</span><input id="gmailRecipientInput" type="email" placeholder="you@company.com" autocomplete="off" autocapitalize="none" spellcheck="false"><small>The highest-action sample report is sent here. Weekly reports use each member's mapped work email.</small></label>
           </div>
-          <div class="github-auth-actions"><button type="button" class="secondary" id="disconnectGmailButton" hidden>Disconnect</button><button type="button" class="secondary" id="testGmailButton">Send test</button><button type="button" class="secondary" id="sendGmailOverallButton">Send overall report</button><button type="button" class="secondary auth-save" id="saveGmailButton">Save & verify</button></div>
-          <div class="chat-delivery-history" id="gmailTestResult">No Gmail test has been sent.</div>
+          <div class="github-auth-actions"><button type="button" class="secondary" id="disconnectGmailButton" hidden>Disconnect</button><button type="button" class="secondary" id="sendGmailSampleButton">Send personal sample</button><button type="button" class="secondary" id="sendGmailManagerSampleButton">Send manager sample</button><button type="button" class="secondary auth-save" id="saveGmailButton">Save changes</button></div>
+          <div class="chat-delivery-history" id="gmailTestResult">No Gmail sample has been sent.</div>
+          <p class="channel-note">Samples use real snapshot data but go only to the Sample recipient. Scheduled delivery uses each enabled work email and its assigned member role once per week.</p>
           <p class="form-error" id="gmailError"></p>
         </section>
         <section class="chat-recipients-card">
-          <div class="chat-recipient-head"><div><span>PERSON MENTIONS</span><strong>GitHub member → Chat identities</strong></div><small id="chatRecipientCount">No mappings saved</small></div>
-          <p>Add a Google Chat user ID, a Telegram <code>@username</code>, or both. Telegram mentions appear in leaderboard entries and personal CRIT/NUKE reminders.</p>
+          <div class="chat-recipient-head"><div><span>MEMBER ROLES &amp; DELIVERY IDENTITIES</span><strong>GitHub member → role, work email, and Google Chat identity</strong></div><small id="chatRecipientCount">No roles saved</small></div>
+          <p>Assign each member as Developer or Manager, then optionally map a work email, Google Chat user ID, or both. Roles are administrator-assigned: Developer gets one personal weekly email; Manager gets the ranking plus a personal weekly email.</p>
+          <label class="chat-recipient-search" for="chatRecipientSearch"><span>Search members</span><span class="chat-recipient-search-field"><span aria-hidden="true">⌕</span><input id="chatRecipientSearch" type="search" placeholder="Name or GitHub login" autocomplete="off" autocapitalize="none" spellcheck="false"></span></label>
           <div class="chat-recipient-list" id="chatRecipientList"><span class="chat-recipient-empty">Sign in as an administrator and load a current member snapshot.</span></div>
-          <button type="button" class="secondary save-recipient-button" id="saveChatRecipientsButton">Save mention mappings</button>
+          <button type="button" class="secondary save-recipient-button" id="saveChatRecipientsButton">Save roles &amp; identities</button>
           <p class="form-error" id="chatRecipientsError"></p>
         </section>
-        <div class="workflow-status" id="chatDeliveryStatus"><i></i><div><strong>Delivery is not armed</strong><span>Save a webhook, map recipients, then enable scheduled delivery.</span></div></div>
+        <div class="workflow-status" id="chatDeliveryStatus"><i></i><div><strong>Delivery is not armed</strong><span>Configure Google Chat or Gmail, map recipients, then enable scheduled delivery.</span></div></div>
         <div class="chat-delivery-history" id="chatDeliveryHistory">No delivery attempts recorded.</div>
         <p class="form-error" id="scheduleError"></p>
-        <div class="dialog-actions"><button type="button" data-close-schedule class="secondary">Cancel</button><button id="saveScheduleButton" class="primary">Save schedule</button></div>
+        <div class="dialog-actions settings-page-actions"><button type="button" data-close-settings-page class="secondary">Back to dashboard</button><button id="saveScheduleButton" class="primary">Save schedule</button></div>
       </form>
-    </dialog>
+    </section>
 
     <dialog id="methodologyDialog">
       <form method="dialog">

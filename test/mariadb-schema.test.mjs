@@ -142,3 +142,37 @@ test("incremental container scan migration stores one current result per package
   assert.match(schema, /source_request_id CHAR\(36\) NOT NULL/);
   assert.doesNotMatch(schema, /token|password|secret/i);
 });
+
+test("container cooldown migration enables a configurable twelve-hour per-package policy", async () => {
+  const path = fileURLToPath(new URL("../db/migrations/015_container_scan_cooldown.sql", import.meta.url));
+  const schema = await readFile(path, "utf8");
+  assert.match(schema, /ADD COLUMN cooldown_hours SMALLINT UNSIGNED NOT NULL DEFAULT 12/);
+  assert.match(schema, /SET enabled = TRUE, cooldown_hours = 12/);
+  assert.doesNotMatch(schema, /token|password|secret/i);
+});
+
+test("work email mapping migration adds an optional address without storing Gmail credentials", async () => {
+  const path = fileURLToPath(new URL("../db/migrations/016_work_email_mappings.sql", import.meta.url));
+  const schema = await readFile(path, "utf8");
+  assert.match(schema, /ADD COLUMN work_email VARCHAR\(320\) NULL/);
+  assert.doesNotMatch(schema, /password|token|secret/i);
+});
+
+test("member role migration adds an explicit developer or manager classification", async () => {
+  const path = fileURLToPath(new URL("../db/migrations/017_member_delivery_roles.sql", import.meta.url));
+  const schema = await readFile(path, "utf8");
+  assert.match(schema, /ADD COLUMN member_role ENUM\('developer', 'manager'\) NOT NULL DEFAULT 'developer'/);
+  assert.doesNotMatch(schema, /password|token|secret/i);
+});
+
+test("history compaction migration keeps exact payloads and adds an indexed summary timeline", async () => {
+  const path = fileURLToPath(new URL("../db/migrations/018_lossless_history_compaction.sql", import.meta.url));
+  const schema = await readFile(path, "utf8");
+  assert.match(schema, /report_gzip LONGBLOB/);
+  assert.match(schema, /report_sha256 BINARY\(32\)/);
+  assert.match(schema, /detail_indexed BOOLEAN/);
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS backlog_run_summaries/);
+  assert.match(schema, /ix_backlog_summary_history \(organization_id, generated_at, run_id\)/);
+  assert.match(schema, /INSERT IGNORE INTO backlog_run_summaries/);
+  assert.doesNotMatch(schema, /DROP TABLE|TRUNCATE/i);
+});

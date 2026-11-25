@@ -19,18 +19,8 @@ import {
   readStoredGoogleChatWebhook
 } from "../lib/google-chat-webhook.mjs";
 import {
-  buildTelegramAcknowledgementExpired,
-  buildTelegramOverallMessage,
-  buildTelegramPriorityReminder,
-  buildTelegramWarnDigest,
-  readStoredTelegramConfig,
-  sendTelegramMessage
-} from "../lib/telegram.mjs";
-import {
-  buildGmailAcknowledgementExpired,
-  buildGmailOverallMessage,
-  buildGmailPriorityReminder,
-  buildGmailWarnDigest,
+  buildGmailManagerSummaryMessage,
+  buildGmailPersonBacklogMessage,
   readStoredGmailConfig,
   sendGmailMessage
 } from "../lib/gmail.mjs";
@@ -65,7 +55,7 @@ function stop(signal) {
   console.log(`[notifications] stopping on ${signal}`);
 }
 
-async function deliverOrganization(org, { webhook, telegram, gmail }, now = new Date()) {
+async function deliverOrganization(org, { webhook, gmail }, now = new Date()) {
   const schedule = await loadDeliveryScheduleFromMariaDb(org);
   if (!schedule) return;
   const slot = scheduleSlot(schedule, now);
@@ -102,7 +92,7 @@ async function deliverOrganization(org, { webhook, telegram, gmail }, now = new 
     attempted += 1;
     try {
       const result = await send();
-      const messageName = result?.name || (result?.message_id ? String(result.message_id) : null);
+      const messageName = result?.name || result?.messageId || (result?.message_id ? String(result.message_id) : null);
       rootMessageName ||= messageName;
       delivered += 1;
       await recordGoogleChatMessage(claim.id, { githubLogin, chatUserId, kind, status: "delivered", messageName });
@@ -141,18 +131,32 @@ async function deliverOrganization(org, { webhook, telegram, gmail }, now = new 
     }
   }
 
-  if (telegram) {
-    const message = buildTelegramOverallMessage(backlog, testHealth, { dashboardUrl, timezone: schedule.timezone, recipients });
-    await attempt({ kind: "telegram-summary" }, () =>
-      sendTelegramMessage(telegram, message.text, { replyMarkup: message.replyMarkup })
-    );
+  if (gmail) {
+    const people = new Map((backlog.people || []).map((person) => [String(person.login || person.id).toLowerCase(), person]));
+    for (const recipient of recipients.filter((entry) => entry.enabled && entry.workEmail)) {
+      const person = people.get(recipient.githubLogin.toLowerCase());
+      const manager = recipient.memberRole === "manager";
+      if (manager) {
+        await attempt({ kind: "gmail-manager", githubLogin: recipient.githubLogin }, () =>
+          sendGmailMessage(gmail, buildGmailManagerSummaryMessage(backlog, {
+            dashboardUrl, timezone: schedule.timezone
+          }), { recipientEmail: recipient.workEmail })
+        );
+      }
+      if (!manager && !person?.items?.length) continue;
+      const personalPerson = person || {
+        id: recipient.githubLogin,
+        login: recipient.githubLogin,
+        neglectScore: 0,
+        items: []
+      };
+      await attempt({ kind: "gmail-person", githubLogin: recipient.githubLogin }, () =>
+        sendGmailMessage(gmail, buildGmailPersonBacklogMessage(backlog, personalPerson, {
+          dashboardUrl, timezone: schedule.timezone
+        }), { recipientEmail: recipient.workEmail })
+      );
+    }
   }
-
-  if (gmail) await attempt({ kind: "gmail-summary" }, () =>
-    sendGmailMessage(gmail, buildGmailOverallMessage(backlog, testHealth, {
-      dashboardUrl, timezone: schedule.timezone
-    }))
-  );
 
   const status = failed ? delivered ? "partial" : "failed" : "completed";
   await completeGoogleChatDelivery(claim.id, {
@@ -161,7 +165,7 @@ async function deliverOrganization(org, { webhook, telegram, gmail }, now = new 
   console.log(`[notifications] ${org}: ${status} · ${delivered}/${attempted} weekly messages delivered.`);
 }
 
-async function deliverPriorityReminder(org, { webhook, telegram, gmail }, now = new Date()) {
+async function deliverPriorityReminder(org, { webhook }, now = new Date()) {
   const schedule = await loadDeliveryScheduleFromMariaDb(org);
   if (!schedule) return;
   const slot = duePriorityReminder({ org, schedule, referenceTime: now });
@@ -212,7 +216,7 @@ async function deliverPriorityReminder(org, { webhook, telegram, gmail }, now = 
     attempted += 1;
     try {
       const result = await send();
-      const messageName = result?.name || (result?.message_id ? String(result.message_id) : null);
+      const messageName = result?.name || result?.messageId || (result?.message_id ? String(result.message_id) : null);
       rootMessageName ||= messageName;
       delivered += 1;
       await recordGoogleChatMessage(claim.id, { githubLogin: login, chatUserId, kind, status: "delivered", messageName });
@@ -235,21 +239,6 @@ async function deliverPriorityReminder(org, { webhook, telegram, gmail }, now = 
     }));
   }
 
-  if (telegram) {
-    const message = buildTelegramPriorityReminder(selected, {
-      dashboardUrl,
-      telegramUsername: recipient?.telegramUsername || "",
-      acknowledgementUrl
-    });
-    await record("telegram-reminder", null, () =>
-      sendTelegramMessage(telegram, message.text, { replyMarkup: message.replyMarkup })
-    );
-  }
-
-  if (gmail) await record("gmail-reminder", null, () => sendGmailMessage(gmail,
-    buildGmailPriorityReminder(selected, { dashboardUrl, acknowledgementUrl })
-  ));
-
   const status = failed ? delivered ? "partial" : "failed" : "completed";
   if (delivered) {
     await recordPriorityReminderEvent({
@@ -268,7 +257,7 @@ async function deliverPriorityReminder(org, { webhook, telegram, gmail }, now = 
   console.log(`[notifications] ${org}: ${status} ${selected.item.level.toUpperCase()} reminder for ${login} · ${selected.item.repository}#${selected.item.number} · priority ${selected.evaluation.priority.toFixed(2)} · ${delivered}/${attempted} channels.`);
 }
 
-async function deliverWarnDigest(org, { webhook, telegram, gmail }, now = new Date()) {
+async function deliverWarnDigest(org, { webhook }, now = new Date()) {
   const schedule = await loadDeliveryScheduleFromMariaDb(org);
   if (!schedule) return;
   const slot = dueWarnDigest({ org, schedule, referenceTime: now });
@@ -299,7 +288,7 @@ async function deliverWarnDigest(org, { webhook, telegram, gmail }, now = new Da
     attempted += 1;
     try {
       const result = await operation();
-      const messageName = result?.name || (result?.message_id ? String(result.message_id) : null);
+      const messageName = result?.name || result?.messageId || (result?.message_id ? String(result.message_id) : null);
       rootMessageName ||= messageName;
       delivered += 1;
       await recordGoogleChatMessage(claim.id, { kind, status: "delivered", messageName });
@@ -317,18 +306,6 @@ async function deliverWarnDigest(org, { webhook, telegram, gmail }, now = new Da
     }),
     threadKey: slot.threadKey
   }));
-  if (telegram) {
-    const message = buildTelegramWarnDigest(backlog, candidates, {
-      recipients, dashboardUrl, totalCount: allCandidates.length
-    });
-    await send("telegram-warn", () => sendTelegramMessage(telegram, message.text, { replyMarkup: message.replyMarkup }));
-  }
-  if (gmail) await send("gmail-warn", () => sendGmailMessage(gmail,
-    buildGmailWarnDigest(backlog, candidates, {
-      dashboardUrl, totalCount: allCandidates.length
-    })
-  ));
-
   const status = failed ? delivered ? "partial" : "failed" : "completed";
   if (delivered) {
     await recordPriorityReminderEvent({
@@ -347,7 +324,7 @@ async function deliverWarnDigest(org, { webhook, telegram, gmail }, now = new Da
   console.log(`[notifications] ${org}: ${status} WARN digest · ${allCandidates.length} actions (${candidates.length} shown) · ${delivered}/${attempted} channels.`);
 }
 
-async function deliverExpiredAcknowledgementNotice(org, { webhook, telegram, gmail }, now = new Date()) {
+async function deliverExpiredAcknowledgementNotice(org, { webhook }, now = new Date()) {
   const schedule = await loadDeliveryScheduleFromMariaDb(org);
   if (!schedule?.priorityRemindersEnabled || !isReminderWorkWindow(schedule, now)) return;
   const history = await loadPriorityReminderHistory(org, now);
@@ -395,17 +372,6 @@ async function deliverExpiredAcknowledgementNotice(org, { webhook, telegram, gma
         timezone: schedule.timezone
       })
     }));
-    if (telegram) {
-      const message = buildTelegramAcknowledgementExpired(selected, acknowledgement, {
-        telegramUsername: recipient?.telegramUsername || "",
-        timezone: schedule.timezone
-      });
-      await send(() => sendTelegramMessage(telegram, message.text, { replyMarkup: message.replyMarkup }));
-    }
-    if (gmail) await send(() => sendGmailMessage(gmail,
-      buildGmailAcknowledgementExpired(selected, acknowledgement, { timezone: schedule.timezone })
-    ));
-
     if (!delivered) {
       await completeExpiredReminderAcknowledgement(acknowledgement.id, {
         outcome: "failed", referenceTime: now, retry: true
@@ -433,19 +399,20 @@ async function deliverExpiredAcknowledgementNotice(org, { webhook, telegram, gma
 async function loop() {
   while (!stopping) {
     try {
-      const [webhook, telegram, gmail] = await Promise.all([
+      const [webhook, gmail] = await Promise.all([
         readStoredGoogleChatWebhook(),
-        readStoredTelegramConfig(),
         readStoredGmailConfig()
       ]);
-      if (webhook || telegram || gmail) {
+      if (webhook || gmail) {
         const configured = process.env.GITHUB_ORG ? [process.env.GITHUB_ORG] : [];
         const organizations = [...new Set([...configured, ...await listOrganizationsFromMariaDb()])];
         for (const org of organizations) {
-          await deliverOrganization(org, { webhook, telegram, gmail });
-          await deliverWarnDigest(org, { webhook, telegram, gmail });
-          await deliverExpiredAcknowledgementNotice(org, { webhook, telegram, gmail });
-          await deliverPriorityReminder(org, { webhook, telegram, gmail });
+          await deliverOrganization(org, { webhook, gmail });
+          if (webhook) {
+            await deliverWarnDigest(org, { webhook });
+            await deliverExpiredAcknowledgementNotice(org, { webhook });
+            await deliverPriorityReminder(org, { webhook });
+          }
         }
       }
     } catch (error) {

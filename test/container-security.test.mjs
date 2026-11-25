@@ -7,7 +7,7 @@ import {
   summarizeContainerImages,
   summarizeTrivyReport
 } from "../lib/container-security.mjs";
-import { dailyContainerScanSlot, normalizeContainerPackageName, validateContainerScanSchedule } from "../lib/container-security-store.mjs";
+import { normalizeContainerPackageName, selectDueContainerImage, validateContainerScanSchedule } from "../lib/container-security-store.mjs";
 
 test("container risk is derived deterministically from the highest vulnerability severity", () => {
   assert.equal(riskFromCounts({ CRITICAL: 1, HIGH: 50 }), "critical");
@@ -38,6 +38,9 @@ test("Trivy results are deduplicated and fixable findings are counted", () => {
   assert.deepEqual(summary.counts, { CRITICAL: 1, HIGH: 1, MEDIUM: 1, LOW: 0, UNKNOWN: 0 });
   assert.equal(summary.findingCount, 3);
   assert.equal(summary.fixableCount, 1);
+  assert.equal(summary.priorityFindingCount, 2);
+  assert.equal(summary.unfixedPriorityCount, 1);
+  assert.deepEqual(summary.priorityFindings.map((finding) => finding.severity), ["CRITICAL", "HIGH"]);
 });
 
 test("newest tagged immutable digest is selected while untagged versions are ignored", () => {
@@ -83,13 +86,17 @@ test("single-package scan target validation accepts GHCR paths and rejects unsaf
   assert.throws(() => normalizeContainerPackageName("api package"), /valid GHCR package name/);
 });
 
-test("daily container scan respects the configured local timezone", () => {
-  const schedule = validateContainerScanSchedule({ enabled: true, time: "03:30", timezone: "Asia/Ho_Chi_Minh" });
-  assert.equal(dailyContainerScanSlot(schedule, new Date("2026-11-17T20:29:00Z")), null);
-  assert.deepEqual(dailyContainerScanSlot(schedule, new Date("2026-11-17T20:30:00Z")), {
-    localDate: "2026-11-18",
-    localTime: "03:30",
-    scheduledFor: "2026-11-18 03:30 Asia/Ho_Chi_Minh"
-  });
-  assert.throws(() => validateContainerScanSchedule({ enabled: true, time: "99:00", timezone: "UTC" }), /valid daily scan time/);
+test("container scan cooldown is configurable and selects only the oldest expired package", () => {
+  const schedule = validateContainerScanSchedule({ enabled: true, cooldownHours: 12 });
+  assert.deepEqual({ enabled: schedule.enabled, cooldownHours: schedule.cooldownHours }, { enabled: true, cooldownHours: 12 });
+  const reference = new Date("2026-11-23T12:00:00Z");
+  const attempts = new Map([["oldest", "2026-11-23T03:00:00Z"]]);
+  const due = selectDueContainerImage([
+    { packageName: "fresh", scannedAt: "2026-11-23T08:00:00Z" },
+    { packageName: "oldest", scannedAt: "2026-11-20T00:00:00Z" },
+    { packageName: "due", scannedAt: "2026-11-22T12:00:00Z" }
+  ], schedule.cooldownHours, attempts, reference);
+  assert.equal(due.packageName, "due");
+  assert.equal(selectDueContainerImage([{ packageName: "fresh", scannedAt: "2026-11-23T08:00:00Z" }], 12, new Map(), reference), null);
+  assert.throws(() => validateContainerScanSchedule({ enabled: true, cooldownHours: 0 }), /1 to 168 hours/);
 });

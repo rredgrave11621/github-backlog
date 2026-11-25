@@ -20,6 +20,7 @@ function updatePersonUrl(login, mode = "replace") {
   const url = new URL(window.location.href);
   if (login) url.searchParams.set("person", login);
   else url.searchParams.delete("person");
+  url.searchParams.delete("severity");
   const next = `${url.pathname}${url.search}${url.hash}`;
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   if (next === current) return;
@@ -50,6 +51,18 @@ function emptyData(source = "loading") {
   };
 }
 
+function monthInTimeZone(timeZone, value = new Date()) {
+  const parts = new Intl.DateTimeFormat("en", { timeZone, year: "numeric", month: "2-digit" }).formatToParts(value);
+  const part = (type) => parts.find((entry) => entry.type === type)?.value;
+  return `${part("year")}-${part("month")}`;
+}
+
+function dateInTimeZone(timeZone, value = new Date()) {
+  const parts = new Intl.DateTimeFormat("en", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(value);
+  const part = (type) => parts.find((entry) => entry.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
 const state = {
   data: emptyData(),
   testHealth: null,
@@ -59,12 +72,22 @@ const state = {
     loaded: false
   },
   containerSecurity: null,
+  containerSecurityExpandedPackage: null,
   containerScan: {
-    schedule: { enabled: false, time: "03:30", timezone: "Asia/Ho_Chi_Minh", updatedAt: null },
+    schedule: { enabled: true, cooldownHours: 12, updatedAt: null },
     request: null,
     loaded: false
   },
   selectedMemberLogin: personLoginFromUrl(),
+  backlogCalendar: {
+    month: monthInTimeZone("Asia/Ho_Chi_Minh"),
+    timeZone: "Asia/Ho_Chi_Minh",
+    data: null,
+    loading: true,
+    error: null,
+    selectedDate: null,
+    selectedSeverity: null
+  },
   loading: {
     active: true,
     title: "Loading collected report",
@@ -78,7 +101,6 @@ const state = {
     priorityRemindersEnabled: false,
   },
   googleChat: { webhook: { configured: false, updatedAt: null }, recipients: [], deliveries: [] },
-  telegram: { configured: false, chatId: null, botUsername: null, chatTitle: null, updatedAt: null },
   gmail: { configured: false, senderEmail: null, recipientEmail: null, updatedAt: null },
   cacheHydrated: false,
   reportEtags: { snapshot: null, testHealth: null, containerSecurity: null },
@@ -179,6 +201,13 @@ function populateTimezoneOptions(selectedTimezone, selectId = "scheduleTimezone"
 
 function escapeHtml(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+}
+
+function safeHttpUrl(value) {
+  try {
+    const url = new URL(String(value));
+    return ["http:", "https:"].includes(url.protocol) ? url.href : null;
+  } catch { return null; }
 }
 
 function initials(name) {
@@ -504,9 +533,31 @@ function renderContainerSecurity() {
     const criticalCount = Number(image.counts?.CRITICAL || 0);
     const highCount = Number(image.counts?.HIGH || 0);
     const fixableCount = Number(image.fixableCount || 0);
+    const priorityCount = criticalCount + highCount;
+    const noFixCount = Math.max(0, Number(image.unfixedPriorityCount ?? (priorityCount - fixableCount)));
+    const priorityFindings = (image.findings || []).filter((finding) => ["CRITICAL", "HIGH"].includes(finding.severity));
+    const expanded = state.containerSecurityExpandedPackage === packageName;
+    const cooldownHours = Number(state.containerScan.schedule.cooldownHours || 12);
+    const nextScanAt = image.scannedAt ? new Date(Date.parse(image.scannedAt) + cooldownHours * 60 * 60 * 1000) : null;
+    const nextScanLabel = nextScanAt
+      ? (nextScanAt.getTime() <= Date.now() ? "due now" : relativeTimeFuture(nextScanAt))
+      : "not scheduled";
     const packageCell = image.packageUrl
       ? `<a href="${escapeHtml(image.packageUrl)}" target="_blank" rel="noreferrer">${escapeHtml(packageName)}</a>`
       : `<strong>${escapeHtml(packageName)}</strong>`;
+    const findingRows = priorityFindings.map((finding) => {
+      const primaryUrl = safeHttpUrl(finding.primaryUrl);
+      const vulnerability = primaryUrl
+        ? `<a href="${escapeHtml(primaryUrl)}" target="_blank" rel="noreferrer">${escapeHtml(finding.vulnerabilityId)}</a>`
+        : escapeHtml(finding.vulnerabilityId);
+      const fix = finding.fixedVersion
+        ? `<code>${escapeHtml(finding.fixedVersion)}</code>`
+        : `<span class="security-no-fix">No fix patch available right now</span>`;
+      return `<tr><td><span class="security-severity ${escapeHtml(finding.severity.toLowerCase())}">${escapeHtml(finding.severity)}</span></td><td>${vulnerability}</td><td>${escapeHtml(finding.packageName || "unknown")}</td><td><code>${escapeHtml(finding.installedVersion || "unknown")}</code></td><td>${fix}</td></tr>`;
+    }).join("");
+    const details = priorityFindings.length
+      ? `<table class="security-finding-table"><thead><tr><th>Severity</th><th>Vulnerability</th><th>Component</th><th>Installed</th><th>Fix patch</th></tr></thead><tbody>${findingRows}</tbody></table>`
+      : `<p class="security-no-evidence">${priorityCount ? "Detailed Critical/High evidence will appear after this package’s next scan." : "No Critical or High vulnerabilities were detected."}</p>`;
     return `<tr>
       <td class="security-package">${packageCell}${error ? `<small title="${escapeHtml(error)}">${escapeHtml(error)}</small>` : ""}</td>
       <td>${image.repository ? escapeHtml(image.repository) : "—"}</td>
@@ -515,8 +566,10 @@ function renderContainerSecurity() {
       <td class="security-count critical${criticalCount ? "" : " zero"}">${criticalCount.toLocaleString()}</td>
       <td class="security-count high${highCount ? "" : " zero"}">${highCount.toLocaleString()}</td>
       <td class="security-count fixable${fixableCount ? "" : " zero"}">${fixableCount.toLocaleString()}</td>
+      <td class="security-freshness"><strong>${escapeHtml(relativeTime(image.scannedAt))}</strong><small>Next: ${escapeHtml(nextScanLabel)}</small></td>
       <td>${containerRiskBadge(image.risk, error)}</td>
-    </tr>`;
+      <td><button type="button" class="security-detail-toggle" data-security-details="${escapeHtml(packageName)}" aria-expanded="${expanded}">${expanded ? "Hide" : "View"}</button></td>
+    </tr><tr class="security-detail-row"${expanded ? "" : " hidden"}><td colspan="10"><div class="security-detail-head"><strong>Critical / High vulnerability details</strong><span>${fixableCount.toLocaleString()} fixable · ${noFixCount.toLocaleString()} without a fix patch · showing ${priorityFindings.length.toLocaleString()} of ${priorityCount.toLocaleString()}</span></div>${details}</td></tr>`;
   }).join("");
 }
 
@@ -547,7 +600,9 @@ function renderContainerScanStatus({ syncEditor = false } = {}) {
   } else if (status === "completed") {
     statusLabel.textContent = `Latest ${request.packageName || "GHCR"} scan completed ${relativeTime(request.completedAt)}`;
     progressLabel.textContent = request.packageName
-      ? `Updated only ${request.packageName}; other package results were preserved.`
+      ? (request.source === "cooldown"
+        ? `Automatically rescanned ${request.packageName} after its cooldown expired.`
+        : `Updated only ${request.packageName}; other package results were preserved.`)
       : (request.source === "scheduled" ? "Completed by the daily schedule." : "Completed from an on-demand request.");
   } else {
     statusLabel.textContent = "Ready to scan GHCR images";
@@ -555,8 +610,7 @@ function renderContainerScanStatus({ syncEditor = false } = {}) {
   }
   if (syncEditor) {
     byId("containerScanEnabled").checked = Boolean(scan.schedule.enabled);
-    byId("containerScanTime").value = scan.schedule.time;
-    populateTimezoneOptions(scan.schedule.timezone, "containerScanTimezone");
+    byId("containerScanCooldownHours").value = scan.schedule.cooldownHours;
   }
   applyContainerScanAccess();
 }
@@ -564,7 +618,7 @@ function renderContainerScanStatus({ syncEditor = false } = {}) {
 function applyContainerScanAccess() {
   const locked = !state.adminSession.authenticated;
   const running = ["pending", "running"].includes(state.containerScan.request?.status);
-  for (const id of ["containerScanEnabled", "containerScanTime", "containerScanTimezone", "containerScanPackage", "saveContainerScanSchedule"]) {
+  for (const id of ["containerScanEnabled", "containerScanCooldownHours", "containerScanPackage", "saveContainerScanSchedule"]) {
     const control = byId(id);
     if (control) control.disabled = locked;
   }
@@ -950,6 +1004,114 @@ function renderRepositories() {
   renderRepositoryDetail(repositories);
 }
 
+const calendarSeverities = ["new", "warn", "crit", "nuke"];
+
+function calendarMonthLabel(month, timeZone) {
+  const [year, monthNumber] = month.split("-").map(Number);
+  return new Intl.DateTimeFormat("en", { month: "long", year: "numeric", timeZone })
+    .format(new Date(Date.UTC(year, monthNumber - 1, 15, 12)));
+}
+
+function calendarIntensity(value, maximum) {
+  if (!value || !maximum) return 0;
+  const ratio = value / maximum;
+  if (ratio >= .85) return 6;
+  if (ratio >= .65) return 5;
+  if (ratio >= .45) return 4;
+  if (ratio >= .28) return 3;
+  if (ratio >= .12) return 2;
+  return 1;
+}
+
+function renderCalendarDayDetail(day, selectedSeverity) {
+  const detail = byId("calendarDayDetail");
+  if (!day?.observed) {
+    detail.hidden = true;
+    return;
+  }
+  const severity = calendarSeverities.includes(selectedSeverity) ? selectedSeverity : "nuke";
+  detail.innerHTML = `<strong>${escapeHtml(day.date)} · ${severity.toUpperCase()}</strong><span><b>${day[severity]}</b> ${severity.toUpperCase()} actions · ${day.total} total actions · ${day.score} neglect points</span>${calendarSeverities.map((entry) => `<span class="calendar-detail-severity ${entry} ${entry === severity ? "selected" : ""}"><i></i>${entry.toUpperCase()} ${day[entry]}</span>`).join("")}<small>Latest snapshot that day: ${escapeHtml(relativeTime(day.generatedAt))}</small>`;
+  detail.hidden = false;
+}
+
+function renderBacklogCalendar() {
+  const calendar = state.backlogCalendar;
+  const daysRoot = byId("calendarHeatmapDays");
+  if (!daysRoot) return;
+  byId("calendarMonthLabel").textContent = calendarMonthLabel(calendar.month, calendar.timeZone);
+  byId("calendarNextMonth").disabled = calendar.month >= monthInTimeZone(calendar.timeZone);
+
+  if (calendar.loading && !calendar.data) {
+    byId("calendarHeatmapStatus").textContent = "Loading daily observations…";
+    daysRoot.style.setProperty("--calendar-days", 31);
+    daysRoot.innerHTML = `<span class="matrix-corner">Severity</span>${Array.from({ length: 31 }, (_, index) => `<span class="matrix-day-head">${index + 1}</span>`).join("")}${calendarSeverities.map((severity) => `<span class="matrix-row-label ${severity}"><i></i>${severity.toUpperCase()}</span>${Array.from({ length: 31 }, () => `<span class="matrix-cell loading" aria-hidden="true"></span>`).join("")}`).join("")}`;
+    renderCalendarDayDetail(null);
+    return;
+  }
+  if (calendar.error) {
+    byId("calendarHeatmapStatus").textContent = calendar.error;
+    daysRoot.innerHTML = "";
+    renderCalendarDayDetail(null);
+    return;
+  }
+
+  const report = calendar.data;
+  if (!report) return;
+  const maximum = Math.max(0, ...report.days.filter((day) => day.observed).flatMap((day) => calendarSeverities.map((severity) => day[severity])));
+  byId("calendarHeatmapStatus").textContent = `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · each cell is that severity's action count · ${report.timeZone}`;
+  const today = dateInTimeZone(report.timeZone);
+  const selectedDay = report.days.find((day) => day.date === calendar.selectedDate && day.observed)
+    || [...report.days].reverse().find((day) => day.observed);
+  calendar.selectedDate = selectedDay?.date || null;
+  calendar.selectedSeverity = calendarSeverities.includes(calendar.selectedSeverity) ? calendar.selectedSeverity : "nuke";
+  daysRoot.style.setProperty("--calendar-days", report.days.length);
+  const dayHeaders = report.days.map((day) => `<span class="matrix-day-head ${day.date === today ? "today" : ""}" title="${escapeHtml(day.date)}">${Number(day.date.slice(-2))}</span>`).join("");
+  const severityRows = calendarSeverities.map((severity) => {
+    const cells = report.days.map((day) => {
+      const future = day.date > today;
+      if (!day.observed) {
+        return `<span class="matrix-cell missing ${future ? "future" : ""} ${day.date === today ? "today" : ""}" role="gridcell" aria-label="${day.date}: ${future ? "upcoming day" : "no collected snapshot"}">—</span>`;
+      }
+      const selected = calendar.selectedDate === day.date && calendar.selectedSeverity === severity;
+      const value = day[severity];
+      const description = `${day.date}: ${value} ${severity.toUpperCase()} actions; ${day.total} total actions; ${day.score} neglect points`;
+      return `<button type="button" class="matrix-cell observed heat-${calendarIntensity(value, maximum)} ${selected ? "selected" : ""} ${day.date === today ? "today" : ""}" data-calendar-date="${day.date}" data-calendar-severity="${severity}" role="gridcell" aria-pressed="${selected}" aria-label="${escapeHtml(description)}" title="${escapeHtml(description)}">${value}</button>`;
+    }).join("");
+    return `<span class="matrix-row-label ${severity}" role="rowheader"><i></i>${severity.toUpperCase()}</span>${cells}`;
+  }).join("");
+  daysRoot.innerHTML = `<span class="matrix-corner">Severity</span>${dayHeaders}${severityRows}`;
+
+  renderCalendarDayDetail(selectedDay, calendar.selectedSeverity);
+}
+
+async function loadBacklogCalendar({ month = state.backlogCalendar.month, timeZone = state.schedule.timezone, org = state.org } = {}) {
+  state.backlogCalendar = { ...state.backlogCalendar, month, timeZone, loading: true, error: null, selectedDate: null, selectedSeverity: null };
+  renderBacklogCalendar();
+  if (!org) {
+    state.backlogCalendar = { ...state.backlogCalendar, loading: false, data: null, error: "Add an organization to collect daily backlog history." };
+    renderBacklogCalendar();
+    return;
+  }
+  const requested = { month, timeZone, org };
+  try {
+    const query = new URLSearchParams({ org, month, timezone: timeZone });
+    const response = await fetch(`/api/snapshot/calendar?${query}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not load backlog calendar history.");
+    if (state.backlogCalendar.month !== requested.month || state.backlogCalendar.timeZone !== requested.timeZone || state.org !== requested.org) return;
+    state.backlogCalendar = { ...state.backlogCalendar, data, loading: false, error: null };
+  } catch (error) {
+    state.backlogCalendar = { ...state.backlogCalendar, data: null, loading: false, error: error.message };
+  }
+  renderBacklogCalendar();
+}
+
+function changeCalendarMonth(offset) {
+  const [year, month] = state.backlogCalendar.month.split("-").map(Number);
+  const next = new Date(Date.UTC(year, month - 1 + offset, 1));
+  loadBacklogCalendar({ month: `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}` });
+}
+
 function renderPeople() {
   const people = visiblePeople();
   byId("peopleRankingLabel").innerHTML = `<span></span>${state.backlogSort === "bot" ? "Ranked by Qodo / CodeRabbit activity" : state.backlogSort === "oldest" ? "Ranked by oldest stale item" : "Ranked by neglect"}`;
@@ -988,6 +1150,7 @@ function renderPeople() {
 
 function render() {
   renderPolicy();
+  renderBacklogCalendar();
   renderTestHealth();
   renderContainerSecurity();
   renderMembers();
@@ -1056,8 +1219,6 @@ function setLoading(active, title = state.loading.title, detail = state.loading.
 
 function renderSchedule() {
   const day = scheduleDayLabels[state.schedule.day] || "Monday";
-  byId("scheduleCardValue").textContent = `${day} · ${state.schedule.time}`;
-  byId("scheduleCardZone").textContent = state.schedule.timezone;
   byId("scheduleArmed").checked = Boolean(state.schedule.deliveryArmed);
   byId("priorityRemindersEnabled").checked = Boolean(state.schedule.priorityRemindersEnabled);
   const deliveryStatus = byId("chatDeliveryStatus");
@@ -1070,13 +1231,13 @@ function renderSchedule() {
       : reminders ? "Priority reminders are armed" : "Delivery is not armed";
   deliveryStatus.querySelector("span").textContent = weekly && reminders
     ? `${day} at ${state.schedule.time} · workdays 08:00–17:30 · WARN up to twice weekly · CRIT every 2h · NUKE every 1h.`
-    : weekly ? `Next eligible ${day} at ${state.schedule.time} · one thread per weekly cycle.`
+    : weekly ? `Next eligible ${day} at ${state.schedule.time} · one delivery claim per weekly cycle.`
       : reminders ? "Workday reminders 08:00–17:30 · WARN up to twice weekly · CRIT every 2h · NUKE every 1h."
-        : "Configure Google Chat, Telegram, or Gmail, then enable the delivery modes you need.";
+        : "Configure Google Chat or Gmail, then enable the delivery modes you need.";
 }
 
 function updateScheduleEditor(day, time, timezone = state.schedule.timezone) {
-  byId("scheduleDialog").dataset.day = day;
+  byId("settingsPage").dataset.day = day;
   all("[data-schedule-day]").forEach((button) => {
     const selected = button.dataset.scheduleDay === day;
     button.classList.toggle("active", selected);
@@ -1087,32 +1248,118 @@ function updateScheduleEditor(day, time, timezone = state.schedule.timezone) {
   byId("scheduleTimezoneHint").textContent = `Report timestamps will use ${timezone}.`;
 }
 
-function openSchedule() {
+function syncScheduleEditor() {
   byId("scheduleTime").value = state.schedule.time;
   populateTimezoneOptions(state.schedule.timezone);
   byId("scheduleArmed").checked = Boolean(state.schedule.deliveryArmed);
   byId("priorityRemindersEnabled").checked = Boolean(state.schedule.priorityRemindersEnabled);
+  updateScheduleEditor(state.schedule.day, state.schedule.time, state.schedule.timezone);
+}
+
+function updatePageUrl(page, open, mode = "push") {
+  const url = new URL(window.location.href);
+  url.pathname = open ? `/${page}` : "/";
+  url.hash = "";
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (next === current) return;
+  window.history[mode === "push" ? "pushState" : "replaceState"]({ page: open ? page : null }, "", url);
+}
+
+function dedicatedPageFromLocation() {
+  const pages = new Set(["settings", "repository-health", "organization"]);
+  const pathPage = window.location.pathname.replace(/^\/+|\/+$/g, "");
+  if (pages.has(pathPage)) return pathPage;
+  const legacyHashPage = window.location.hash.replace(/^#/, "");
+  if (!pages.has(legacyHashPage)) return null;
+  const url = new URL(window.location.href);
+  url.pathname = `/${legacyHashPage}`;
+  url.hash = "";
+  window.history.replaceState({ page: legacyHashPage }, "", url);
+  return legacyHashPage;
+}
+
+function openSettingsPage({ updateHistory = true } = {}) {
+  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
+  if (!byId("organizationPage").hidden) closeOrganizationPage({ updateHistory: false });
+  syncScheduleEditor();
   byId("chatWebhookInput").value = "";
-  byId("telegramBotTokenInput").value = "";
   byId("gmailAppPasswordInput").value = "";
   byId("scheduleError").textContent = "";
   byId("chatWebhookError").textContent = "";
   byId("chatRecipientsError").textContent = "";
-  byId("telegramError").textContent = "";
   byId("gmailError").textContent = "";
-  updateScheduleEditor(state.schedule.day, state.schedule.time, state.schedule.timezone);
-  setActiveNav("navSchedule");
-  byId("scheduleDialog").showModal();
+  setActiveNav("navSettings");
+  byId("settingsPage").hidden = false;
+  document.body.classList.add("settings-page-open");
+  one(".sidebar").classList.remove("open");
+  if (updateHistory) updatePageUrl("settings", true);
+  byId("deliverySettingsHeading").focus?.({ preventScroll: true });
+  byId("settingsPage").scrollTo({ top: 0 });
   loadAdminSession().then(async (session) => {
     if (!session?.authenticated && session?.deliverySettingsAdminRequired !== false) {
       renderGoogleChatConfig({ webhook: { configured: false }, recipients: [], deliveries: [], adminRequired: true });
-      renderTelegramConfig({ configured: false, adminRequired: true });
       renderGmailConfig({ configured: false, adminRequired: true });
       return;
     }
-    await Promise.all([loadGoogleChatConfig(), loadTelegramConfig(), loadGmailConfig()]);
+    await Promise.all([loadGoogleChatConfig(), loadGmailConfig()]);
     applyDeliveryAdminAccess();
   });
+}
+
+function closeSettingsPage({ updateHistory = true } = {}) {
+  byId("chatWebhookInput").value = "";
+  byId("gmailAppPasswordInput").value = "";
+  byId("settingsPage").hidden = true;
+  document.body.classList.remove("settings-page-open");
+  if (updateHistory) updatePageUrl("settings", false, "replace");
+  updateActiveNavFromScroll();
+}
+
+function openRepositoryHealthPage({ updateHistory = true } = {}) {
+  if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
+  if (!byId("organizationPage").hidden) closeOrganizationPage({ updateHistory: false });
+  setActiveNav("navHealth");
+  byId("repositoryHealthSection").hidden = false;
+  document.body.classList.add("workspace-page-open");
+  one(".sidebar").classList.remove("open");
+  if (updateHistory) updatePageUrl("repository-health", true);
+  byId("repositoryHealthSection").scrollTo({ top: 0 });
+}
+
+function closeRepositoryHealthPage({ updateHistory = true } = {}) {
+  byId("repositoryHealthSection").hidden = true;
+  document.body.classList.remove("workspace-page-open");
+  if (updateHistory) updatePageUrl("repository-health", false, "replace");
+  updateActiveNavFromScroll();
+}
+
+function openOrganizationPage({ updateHistory = true } = {}) {
+  if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
+  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
+  setActiveNav("navOrganization");
+  byId("organizationPage").hidden = false;
+  document.body.classList.add("workspace-page-open");
+  one(".sidebar").classList.remove("open");
+  if (updateHistory) updatePageUrl("organization", true);
+  byId("organizationPage").scrollTo({ top: 0 });
+}
+
+function closeOrganizationPage({ updateHistory = true } = {}) {
+  byId("organizationPage").hidden = true;
+  document.body.classList.remove("workspace-page-open");
+  if (updateHistory) updatePageUrl("organization", false, "replace");
+  updateActiveNavFromScroll();
+}
+
+function syncDedicatedPageFromLocation() {
+  const page = dedicatedPageFromLocation();
+  if (page === "settings") return openSettingsPage({ updateHistory: false });
+  if (page === "repository-health") return openRepositoryHealthPage({ updateHistory: false });
+  if (page === "organization") return openOrganizationPage({ updateHistory: false });
+  if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
+  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
+  if (!byId("organizationPage").hidden) closeOrganizationPage({ updateHistory: false });
 }
 
 function setActiveNav(id) {
@@ -1146,8 +1393,11 @@ async function loadSchedule() {
     const response = await fetch(`/api/schedule${query}`);
     const schedule = await response.json();
     if (!response.ok) throw new Error(schedule.error || "Could not load the delivery schedule.");
+    const timezoneChanged = state.schedule.timezone !== schedule.timezone;
     state.schedule = schedule;
     renderSchedule();
+    if (!byId("settingsPage").hidden) syncScheduleEditor();
+    if (timezoneChanged) loadBacklogCalendar({ timeZone: schedule.timezone });
   } catch (error) {
     console.warn(error.message);
   }
@@ -1155,7 +1405,7 @@ async function loadSchedule() {
 
 async function saveSchedule() {
   const button = byId("saveScheduleButton");
-  const day = byId("scheduleDialog").dataset.day;
+  const day = byId("settingsPage").dataset.day;
   const time = byId("scheduleTime").value;
   const timezone = byId("scheduleTimezone").value;
   const deliveryArmed = byId("scheduleArmed").checked;
@@ -1178,9 +1428,11 @@ async function saveSchedule() {
     });
     const schedule = await response.json();
     if (!response.ok) throw new Error(schedule.error || "Could not save the delivery schedule.");
+    const timezoneChanged = state.schedule.timezone !== schedule.timezone;
     state.schedule = schedule;
     renderSchedule();
-    byId("scheduleDialog").close();
+    syncScheduleEditor();
+    if (timezoneChanged) loadBacklogCalendar({ timeZone: schedule.timezone });
     toast(`Schedule saved · ${scheduleDayLabels[schedule.day]} at ${schedule.time} · ${schedule.timezone}`);
   } catch (error) {
     byId("scheduleError").textContent = error.message;
@@ -1233,15 +1485,37 @@ function renderChatRecipients() {
   const entries = [...people.values()].sort((a, b) => a.login.localeCompare(b.login));
   byId("chatRecipientList").innerHTML = entries.length ? entries.map((person) => {
     const recipient = saved.get(person.login.toLowerCase());
-    return `<label class="chat-recipient-row">
+    const searchText = `${person.login} @${person.login} ${person.name}`.toLocaleLowerCase();
+    return `<label class="chat-recipient-row" data-recipient-search-row data-recipient-search="${escapeHtml(searchText)}">
       <input type="checkbox" data-chat-enabled="${escapeHtml(person.login)}" ${recipient?.enabled !== false ? "checked" : ""}>
       <span><strong>@${escapeHtml(person.login)}</strong><small>${escapeHtml(person.name)}</small></span>
+      <select data-member-role="${escapeHtml(person.login)}" aria-label="Role for ${escapeHtml(person.login)}">
+        <option value="developer" ${(recipient?.memberRole || "developer") === "developer" ? "selected" : ""}>Developer</option>
+        <option value="manager" ${recipient?.memberRole === "manager" ? "selected" : ""}>Manager</option>
+      </select>
       <input inputmode="numeric" autocomplete="off" data-chat-user-id="${escapeHtml(person.login)}" value="${escapeHtml(recipient?.chatUserId || "")}" placeholder="Google Chat user ID" aria-label="Google Chat user ID for ${escapeHtml(person.login)}">
-      <input autocomplete="off" autocapitalize="none" spellcheck="false" data-telegram-username="${escapeHtml(person.login)}" value="${escapeHtml(recipient?.telegramUsername ? `@${recipient.telegramUsername}` : "")}" placeholder="Telegram @username" aria-label="Telegram username for ${escapeHtml(person.login)}">
+      <input type="email" autocomplete="off" autocapitalize="none" spellcheck="false" data-work-email="${escapeHtml(person.login)}" value="${escapeHtml(recipient?.workEmail || "")}" placeholder="Work email" aria-label="Work email for ${escapeHtml(person.login)}">
     </label>`;
-  }).join("") : `<span class="chat-recipient-empty">No active organization members are available in the current snapshot.</span>`;
-  byId("chatRecipientCount").textContent = `${state.googleChat.recipients.filter((recipient) => recipient.enabled).length} enabled mapping${state.googleChat.recipients.filter((recipient) => recipient.enabled).length === 1 ? "" : "s"}`;
+  }).join("") + `<span class="chat-recipient-empty" data-recipient-search-empty hidden>No members match this search.</span>` : `<span class="chat-recipient-empty">No active organization members are available in the current snapshot.</span>`;
+  const mappedCount = state.googleChat.recipients.filter((recipient) => recipient.enabled && (recipient.chatUserId || recipient.workEmail)).length;
+  const managerCount = state.googleChat.recipients.filter((recipient) => recipient.memberRole === "manager").length;
+  byId("chatRecipientCount").textContent = `${managerCount} manager${managerCount === 1 ? "" : "s"} · ${mappedCount} delivery mapping${mappedCount === 1 ? "" : "s"}`;
+  filterChatRecipients();
   applyDeliveryAdminAccess();
+}
+
+function filterChatRecipients() {
+  const query = byId("chatRecipientSearch").value.trim().toLocaleLowerCase();
+  const list = byId("chatRecipientList");
+  const rows = [...list.querySelectorAll("[data-recipient-search-row]")];
+  let visible = 0;
+  for (const row of rows) {
+    const matches = !query || row.dataset.recipientSearch.includes(query);
+    row.hidden = !matches;
+    if (matches) visible += 1;
+  }
+  const empty = list.querySelector("[data-recipient-search-empty]");
+  if (empty) empty.hidden = !query || visible > 0;
 }
 
 async function loadGoogleChatConfig() {
@@ -1284,14 +1558,14 @@ async function saveGoogleChatWebhook() {
 }
 
 async function disconnectGoogleChat() {
-  if (!window.confirm("Remove the Google Chat webhook? Telegram and Gmail will remain connected if configured.")) return;
+  if (!window.confirm("Remove the Google Chat webhook? Gmail will remain connected if configured.")) return;
   byId("chatWebhookError").textContent = "";
   try {
     const response = await fetch(`/api/google-chat?org=${encodeURIComponent(state.org)}`, { method: "DELETE" });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Could not remove the Google Chat webhook.");
     await Promise.all([loadGoogleChatConfig(), loadSchedule()]);
-    toast(state.telegram.configured || state.gmail.configured
+    toast(state.gmail.configured
       ? "Google Chat disconnected. Other notification channels remain active."
       : "Google Chat disconnected. The schedule was disarmed because no channel remains.");
   } catch (error) {
@@ -1349,16 +1623,18 @@ async function sendGoogleChatOverall() {
 }
 
 async function saveGoogleChatRecipients() {
-  const recipients = all("[data-chat-user-id]").map((input) => {
-    const githubLogin = input.dataset.chatUserId;
-    const telegramInput = byId("chatRecipientList").querySelector(`[data-telegram-username="${CSS.escape(githubLogin)}"]`);
+  const recipients = all("[data-member-role]").map((roleInput) => {
+    const githubLogin = roleInput.dataset.memberRole;
+    const chatUserIdInput = byId("chatRecipientList").querySelector(`[data-chat-user-id="${CSS.escape(githubLogin)}"]`);
+    const workEmailInput = byId("chatRecipientList").querySelector(`[data-work-email="${CSS.escape(githubLogin)}"]`);
     return {
       githubLogin,
-      chatUserId: input.value.trim(),
-      telegramUsername: telegramInput?.value.trim() || "",
+      memberRole: roleInput.value,
+      chatUserId: chatUserIdInput?.value.trim() || "",
+      workEmail: workEmailInput?.value.trim() || "",
       enabled: byId("chatRecipientList").querySelector(`[data-chat-enabled="${CSS.escape(githubLogin)}"]`)?.checked !== false
     };
-  }).filter((recipient) => recipient.chatUserId || recipient.telegramUsername);
+  });
   const button = byId("saveChatRecipientsButton");
   button.disabled = true;
   button.textContent = "Saving…";
@@ -1368,131 +1644,15 @@ async function saveGoogleChatRecipients() {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org, recipients })
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Could not save Google Chat recipient mappings.");
+    if (!response.ok) throw new Error(result.error || "Could not save delivery identity mappings.");
     state.googleChat.recipients = result.recipients;
     renderChatRecipients();
-    toast(`Saved ${result.recipients.length} cross-channel mention mapping${result.recipients.length === 1 ? "" : "s"}.`);
+    toast(`Saved roles and delivery identities for ${result.recipients.length} member${result.recipients.length === 1 ? "" : "s"}.`);
   } catch (error) {
     byId("chatRecipientsError").textContent = error.message;
   } finally {
     button.disabled = false;
-    button.textContent = "Save mention mappings";
-  }
-}
-
-function renderTelegramConfig(config) {
-  state.telegram = { ...state.telegram, ...config };
-  const status = byId("telegramStatus");
-  byId("telegramMethodLabel").textContent = config.configured ? "TELEGRAM · BOT CONNECTED" : "TELEGRAM · PENDING BOT";
-  status.className = `github-auth-status ${config.adminRequired ? "invalid" : config.configured ? "connected" : "disconnected"}`;
-  status.querySelector("b").textContent = config.adminRequired ? "Administrator required" : config.configured ? "Telegram bot verified" : "Not configured";
-  status.querySelector("small").textContent = config.adminRequired
-    ? "Sign in from Data settings"
-    : config.configured
-      ? `@${config.botUsername || "bot"} · ${config.chatTitle || config.chatId || "saved chat"}`
-      : "Add a BotFather token and destination chat ID";
-  byId("disconnectTelegramButton").hidden = !config.configured;
-  if (config.chatId) byId("telegramChatIdInput").value = config.chatId;
-  applyDeliveryAdminAccess();
-}
-
-async function loadTelegramConfig() {
-  const status = byId("telegramStatus");
-  status.className = "github-auth-status checking";
-  status.querySelector("b").textContent = "Checking…";
-  try {
-    const response = await fetch(`/api/telegram?org=${encodeURIComponent(state.org)}`);
-    const config = await response.json();
-    if (!response.ok) throw new Error(config.error || "Could not load Telegram delivery settings.");
-    renderTelegramConfig(config);
-  } catch (error) {
-    byId("telegramError").textContent = error.message;
-  }
-}
-
-async function saveTelegramConfig() {
-  const botToken = byId("telegramBotTokenInput").value.trim();
-  const chatId = byId("telegramChatIdInput").value.trim();
-  if (!botToken || !chatId) return void (byId("telegramError").textContent = "Enter the BotFather token and destination chat ID.");
-  const button = byId("saveTelegramButton");
-  button.disabled = true;
-  button.textContent = "Verifying…";
-  byId("telegramError").textContent = "";
-  try {
-    const response = await fetch(`/api/telegram?org=${encodeURIComponent(state.org)}`, {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ botToken, chatId })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Telegram could not verify this bot and chat.");
-    byId("telegramBotTokenInput").value = "";
-    renderTelegramConfig(result);
-    toast(`Telegram connected as @${result.botUsername || result.bot?.username || "bot"}. No message was sent.`);
-  } catch (error) {
-    byId("telegramError").textContent = error.message;
-  } finally {
-    button.disabled = false;
-    button.textContent = "Save & verify";
-  }
-}
-
-async function disconnectTelegram() {
-  if (!window.confirm("Remove the Telegram bot credential from this dashboard? Google Chat and Gmail will remain connected if configured.")) return;
-  byId("telegramError").textContent = "";
-  try {
-    const response = await fetch(`/api/telegram?org=${encodeURIComponent(state.org)}`, { method: "DELETE" });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Could not remove the Telegram credential.");
-    byId("telegramChatIdInput").value = "";
-    byId("telegramBotTokenInput").value = "";
-    renderTelegramConfig(result);
-    await loadSchedule();
-    toast(state.googleChat.webhook.configured || state.gmail.configured
-      ? "Telegram disconnected. Other notification channels remain active."
-      : "Telegram disconnected. The schedule was disarmed because no channel remains.");
-  } catch (error) {
-    byId("telegramError").textContent = error.message;
-  }
-}
-
-async function sendTelegramTest() {
-  const button = byId("testTelegramButton");
-  button.disabled = true;
-  button.textContent = "Sending…";
-  byId("telegramError").textContent = "";
-  try {
-    const response = await fetch("/api/telegram/test", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Telegram test delivery failed.");
-    byId("telegramTestResult").textContent = `Telegram test delivered · message ${result.messageId || "ID unavailable"}`;
-    toast("Test message delivered to Telegram.");
-  } catch (error) {
-    byId("telegramError").textContent = error.message;
-  } finally {
-    button.disabled = false;
-    button.textContent = "Send test";
-  }
-}
-
-async function sendTelegramOverall() {
-  const button = byId("sendTelegramOverallButton");
-  button.disabled = true;
-  button.textContent = "Sending report…";
-  byId("telegramError").textContent = "";
-  try {
-    const response = await fetch("/api/telegram/overall", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Telegram overall report failed.");
-    byId("telegramTestResult").textContent = `Overall report delivered · snapshot ${relativeTime(result.snapshotGeneratedAt)} · message ${result.messageId || "ID unavailable"}`;
-    toast(`Overall ${result.org} report delivered to Telegram.`);
-  } catch (error) {
-    byId("telegramError").textContent = error.message;
-  } finally {
-    button.disabled = false;
-    button.textContent = "Send overall report";
+    button.textContent = "Save roles & identities";
   }
 }
 
@@ -1531,28 +1691,35 @@ async function saveGmailConfig() {
   const senderEmail = byId("gmailSenderInput").value.trim();
   const appPassword = byId("gmailAppPasswordInput").value.trim();
   const recipientEmail = byId("gmailRecipientInput").value.trim();
-  if (!senderEmail || !appPassword || !recipientEmail) {
-    return void (byId("gmailError").textContent = "Enter the Google account, 16-character App Password, and report recipient.");
+  if (!senderEmail || !recipientEmail || (!state.gmail.configured && !appPassword)) {
+    return void (byId("gmailError").textContent = state.gmail.configured
+      ? "Enter the Google account and sample recipient. Leave App Password blank to keep the connected credential."
+      : "Enter the Google account, 16-character App Password, and sample recipient.");
+  }
+  if (state.gmail.configured && senderEmail.toLowerCase() !== state.gmail.senderEmail?.toLowerCase() && !appPassword) {
+    return void (byId("gmailError").textContent = "Enter the Google App Password when changing the sender account.");
   }
   const button = byId("saveGmailButton");
   button.disabled = true;
-  button.textContent = "Verifying…";
+  button.textContent = appPassword ? "Verifying…" : "Saving…";
   byId("gmailError").textContent = "";
   try {
     const response = await fetch(`/api/gmail?org=${encodeURIComponent(state.org)}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ senderEmail, appPassword, recipientEmail })
+      body: JSON.stringify({ senderEmail, ...(appPassword ? { appPassword } : {}), recipientEmail })
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Gmail could not verify this account and App Password.");
     byId("gmailAppPasswordInput").value = "";
     renderGmailConfig(result);
-    toast(`Gmail connected as ${result.senderEmail}. No email was sent.`);
+    toast(result.credentialsVerified
+      ? `Gmail verified as ${result.senderEmail}. No email was sent.`
+      : `Sample recipient updated to ${result.recipientEmail}. No email was sent.`);
   } catch (error) {
     byId("gmailError").textContent = error.message;
   } finally {
     button.disabled = deliverySettingsLocked();
-    button.textContent = "Save & verify";
+    button.textContent = "Save changes";
   }
 }
 
@@ -1568,7 +1735,7 @@ async function disconnectGmail() {
     byId("gmailRecipientInput").value = "";
     renderGmailConfig(result);
     await loadSchedule();
-    toast(state.googleChat.webhook.configured || state.telegram.configured
+    toast(state.googleChat.webhook.configured
       ? "Gmail disconnected. Other notification channels remain active."
       : "Gmail disconnected. The schedule was disarmed because no channel remains.");
   } catch (error) {
@@ -1576,45 +1743,45 @@ async function disconnectGmail() {
   }
 }
 
-async function sendGmailTest() {
-  const button = byId("testGmailButton");
+async function sendGmailPersonSample() {
+  const button = byId("sendGmailSampleButton");
   button.disabled = true;
-  button.textContent = "Sending…";
+  button.textContent = "Sending sample…";
   byId("gmailError").textContent = "";
   try {
-    const response = await fetch("/api/gmail/test", {
+    const response = await fetch("/api/gmail/person-sample", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org })
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Gmail test delivery failed.");
-    byId("gmailTestResult").textContent = `Gmail test delivered to ${result.recipientEmail} · message ${result.messageId || "ID unavailable"}`;
-    toast(`Test email delivered to ${result.recipientEmail}.`);
+    if (!response.ok) throw new Error(result.error || "Gmail personal sample failed.");
+    byId("gmailTestResult").textContent = `@${result.githubLogin} sample · ${result.actionCount} actions · delivered to ${result.recipientEmail} · snapshot ${relativeTime(result.snapshotGeneratedAt)}`;
+    toast(`@${result.githubLogin} personal sample delivered to ${result.recipientEmail}.`);
   } catch (error) {
     byId("gmailError").textContent = error.message;
   } finally {
     button.disabled = deliverySettingsLocked();
-    button.textContent = "Send test";
+    button.textContent = "Send personal sample";
   }
 }
 
-async function sendGmailOverall() {
-  const button = byId("sendGmailOverallButton");
+async function sendGmailManagerSample() {
+  const button = byId("sendGmailManagerSampleButton");
   button.disabled = true;
-  button.textContent = "Sending report…";
+  button.textContent = "Sending sample…";
   byId("gmailError").textContent = "";
   try {
-    const response = await fetch("/api/gmail/overall", {
+    const response = await fetch("/api/gmail/manager-sample", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org: state.org })
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Gmail overall report failed.");
-    byId("gmailTestResult").textContent = `Overall report delivered to ${result.recipientEmail} · snapshot ${relativeTime(result.snapshotGeneratedAt)}`;
-    toast(`Overall ${result.org} report delivered by Gmail.`);
+    if (!response.ok) throw new Error(result.error || "Gmail manager sample failed.");
+    byId("gmailTestResult").textContent = `Manager sample · ${result.memberCount} ranked members · ${result.actionCount} actions · delivered to ${result.recipientEmail} · snapshot ${relativeTime(result.snapshotGeneratedAt)}`;
+    toast(`Manager summary sample delivered to ${result.recipientEmail}.`);
   } catch (error) {
     byId("gmailError").textContent = error.message;
   } finally {
     button.disabled = deliverySettingsLocked();
-    button.textContent = "Send overall report";
+    button.textContent = "Send manager sample";
   }
 }
 
@@ -1673,23 +1840,22 @@ function applyDeliveryAdminAccess() {
   const scheduleLocked = !state.adminSession.authenticated;
   const deliveryControlIds = [
     "chatWebhookInput", "disconnectChatButton", "testChatButton", "sendChatOverallButton", "saveChatWebhookButton",
-    "saveChatRecipientsButton", "telegramBotTokenInput", "telegramChatIdInput", "disconnectTelegramButton",
-    "testTelegramButton", "sendTelegramOverallButton", "saveTelegramButton", "gmailSenderInput",
-    "gmailAppPasswordInput", "gmailRecipientInput", "disconnectGmailButton", "testGmailButton",
-    "sendGmailOverallButton", "saveGmailButton"
+    "saveChatRecipientsButton", "gmailSenderInput",
+    "gmailAppPasswordInput", "gmailRecipientInput", "disconnectGmailButton",
+    "sendGmailSampleButton", "sendGmailManagerSampleButton", "saveGmailButton"
   ];
   for (const id of deliveryControlIds) {
     const control = byId(id);
     if (control) control.disabled = deliveryLocked;
   }
-  all("[data-chat-enabled], [data-chat-user-id], [data-telegram-username]").forEach((control) => { control.disabled = deliveryLocked; });
+  all("[data-chat-enabled], [data-member-role], [data-chat-user-id], [data-work-email]").forEach((control) => { control.disabled = deliveryLocked; });
   all("[data-schedule-day]").forEach((control) => { control.disabled = scheduleLocked; });
   for (const id of ["scheduleTime", "scheduleTimezone", "scheduleArmed", "priorityRemindersEnabled", "saveScheduleButton"]) {
     const control = byId(id);
     if (control) control.disabled = scheduleLocked;
   }
   const lockMessage = "Administrator sign-in is required to change settings or send reports.";
-  for (const id of ["chatWebhookInput", "telegramBotTokenInput", "telegramChatIdInput", "gmailSenderInput",
+  for (const id of ["chatWebhookInput", "gmailSenderInput",
     "gmailAppPasswordInput", "gmailRecipientInput", "saveChatRecipientsButton", "saveScheduleButton"]) {
     const control = byId(id);
     if (control) control.title = (id === "saveScheduleButton" ? scheduleLocked : deliveryLocked) ? lockMessage : "";
@@ -1959,6 +2125,7 @@ async function loadLatestSnapshot({ silent = false, org = state.org, fallbackToL
     if (initialLoad) state.loading.active = false;
     localStorage.setItem("backlog-atlas-org", data.org);
     if (changed || initialLoad || wasCacheHydrated) render();
+    if (changed || initialLoad || wasCacheHydrated) loadBacklogCalendar({ org: data.org });
     persistReportCache();
     if (!silent) toast(`Loaded collected snapshot · ${data.summary.totalActions} actions`);
     return state.data;
@@ -2218,8 +2385,7 @@ async function saveContainerScanSchedule(event) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         enabled: byId("containerScanEnabled").checked,
-        time: byId("containerScanTime").value,
-        timezone: byId("containerScanTimezone").value
+        cooldownHours: Number(byId("containerScanCooldownHours").value)
       })
     });
     const data = await response.json();
@@ -2228,12 +2394,12 @@ async function saveContainerScanSchedule(event) {
     state.containerScan.loaded = true;
     renderContainerScanStatus({ syncEditor: true });
     toast(data.schedule.enabled
-      ? `Daily GHCR scan saved · ${data.schedule.time} · ${data.schedule.timezone}`
-      : "Daily GHCR scan disabled.");
+      ? `Automatic GHCR rescan saved · ${data.schedule.cooldownHours}h cooldown per package.`
+      : "Automatic GHCR rescan disabled.");
   } catch (error) {
     toast(error.message);
   } finally {
-    button.textContent = "Save schedule";
+    button.textContent = "Save policy";
     applyContainerScanAccess();
   }
 }
@@ -2301,6 +2467,15 @@ all("[data-filter]").forEach((button) => button.addEventListener("click", () => 
   state.filter = button.dataset.filter;
   renderPeople();
 }));
+byId("calendarPreviousMonth").addEventListener("click", () => changeCalendarMonth(-1));
+byId("calendarNextMonth").addEventListener("click", () => changeCalendarMonth(1));
+byId("calendarHeatmapDays").addEventListener("click", (event) => {
+  const day = event.target.closest("[data-calendar-date]");
+  if (!day) return;
+  state.backlogCalendar.selectedDate = day.dataset.calendarDate;
+  state.backlogCalendar.selectedSeverity = day.dataset.calendarSeverity;
+  renderBacklogCalendar();
+});
 byId("backlogSort").addEventListener("change", (event) => {
   state.backlogSort = event.target.value;
   renderPeople();
@@ -2317,6 +2492,13 @@ all("[data-security-filter]").forEach((button) => button.addEventListener("click
   state.containerSecurityFilter = button.dataset.securityFilter;
   renderContainerSecurity();
 }));
+byId("containerSecurityRows").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-security-details]");
+  if (!button) return;
+  const packageName = button.dataset.securityDetails;
+  state.containerSecurityExpandedPackage = state.containerSecurityExpandedPackage === packageName ? null : packageName;
+  renderContainerSecurity();
+});
 all("[data-repository-filter]").forEach((button) => button.addEventListener("click", () => {
   all("[data-repository-filter]").forEach((entry) => entry.classList.remove("active"));
   button.classList.add("active");
@@ -2410,16 +2592,17 @@ all("[data-close-settings]").forEach((button) => button.addEventListener("click"
   byId("githubTokenInput").value = "";
   byId("settingsDialog").close();
 }));
-byId("scheduleCard").addEventListener("click", openSchedule);
-byId("navSchedule").addEventListener("click", openSchedule);
+byId("navSettings").addEventListener("click", () => openSettingsPage());
+byId("navHealth").addEventListener("click", () => openRepositoryHealthPage());
+byId("navOrganization").addEventListener("click", () => openOrganizationPage());
 all("[data-schedule-day]").forEach((button) => button.addEventListener("click", () => {
   updateScheduleEditor(button.dataset.scheduleDay, byId("scheduleTime").value, byId("scheduleTimezone").value);
 }));
 byId("scheduleTime").addEventListener("input", () => {
-  updateScheduleEditor(byId("scheduleDialog").dataset.day, byId("scheduleTime").value, byId("scheduleTimezone").value);
+  updateScheduleEditor(byId("settingsPage").dataset.day, byId("scheduleTime").value, byId("scheduleTimezone").value);
 });
 byId("scheduleTimezone").addEventListener("change", () => {
-  updateScheduleEditor(byId("scheduleDialog").dataset.day, byId("scheduleTime").value, byId("scheduleTimezone").value);
+  updateScheduleEditor(byId("settingsPage").dataset.day, byId("scheduleTime").value, byId("scheduleTimezone").value);
 });
 byId("scheduleForm").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -2430,36 +2613,50 @@ byId("disconnectChatButton").addEventListener("click", disconnectGoogleChat);
 byId("testChatButton").addEventListener("click", sendGoogleChatTest);
 byId("sendChatOverallButton").addEventListener("click", sendGoogleChatOverall);
 byId("saveChatRecipientsButton").addEventListener("click", saveGoogleChatRecipients);
-byId("saveTelegramButton").addEventListener("click", saveTelegramConfig);
-byId("disconnectTelegramButton").addEventListener("click", disconnectTelegram);
-byId("testTelegramButton").addEventListener("click", sendTelegramTest);
-byId("sendTelegramOverallButton").addEventListener("click", sendTelegramOverall);
+byId("chatRecipientSearch").addEventListener("input", filterChatRecipients);
 byId("saveGmailButton").addEventListener("click", saveGmailConfig);
 byId("disconnectGmailButton").addEventListener("click", disconnectGmail);
-byId("testGmailButton").addEventListener("click", sendGmailTest);
-byId("sendGmailOverallButton").addEventListener("click", sendGmailOverall);
-all("[data-close-schedule]").forEach((button) => button.addEventListener("click", () => {
-  byId("chatWebhookInput").value = "";
-  byId("telegramBotTokenInput").value = "";
-  byId("gmailAppPasswordInput").value = "";
-  byId("scheduleDialog").close();
+byId("sendGmailSampleButton").addEventListener("click", sendGmailPersonSample);
+byId("sendGmailManagerSampleButton").addEventListener("click", sendGmailManagerSample);
+all("[data-close-settings-page]").forEach((button) => button.addEventListener("click", () => {
+  closeSettingsPage();
+}));
+all("[data-close-health-page]").forEach((button) => button.addEventListener("click", () => {
+  closeRepositoryHealthPage();
+}));
+all("[data-close-organization-page]").forEach((button) => button.addEventListener("click", () => {
+  closeOrganizationPage();
 }));
 byId("methodologyButton").addEventListener("click", openHelp);
-byId("navHelp").addEventListener("click", openHelp);
+byId("navHelp").addEventListener("click", () => {
+  if (!byId("settingsPage").hidden) closeSettingsPage();
+  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage();
+  if (!byId("organizationPage").hidden) closeOrganizationPage();
+  openHelp();
+});
 all("[data-nav-scroll]").forEach((button) => button.addEventListener("click", () => {
+  if (!byId("settingsPage").hidden) closeSettingsPage();
+  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage();
+  if (!byId("organizationPage").hidden) closeOrganizationPage();
   setActiveNav(button.id);
   byId(button.dataset.navScroll).scrollIntoView({ behavior: "smooth", block: "start" });
   one(".sidebar").classList.remove("open");
 }));
-for (const dialogId of ["scheduleDialog", "methodologyDialog"]) {
-  byId(dialogId).addEventListener("close", updateActiveNavFromScroll);
-}
+all("[data-health-scroll]").forEach((button) => button.addEventListener("click", () => {
+  setActiveNav("navHealth");
+  byId(button.dataset.healthScroll).scrollIntoView({ behavior: "smooth", block: "start" });
+}));
+all("[data-organization-scroll]").forEach((button) => button.addEventListener("click", () => {
+  setActiveNav("navOrganization");
+  byId(button.dataset.organizationScroll).scrollIntoView({ behavior: "smooth", block: "start" });
+}));
+byId("methodologyDialog").addEventListener("close", updateActiveNavFromScroll);
 let scrollSpyFrame = null;
 window.addEventListener("scroll", () => {
   if (scrollSpyFrame !== null) return;
   scrollSpyFrame = requestAnimationFrame(() => {
     scrollSpyFrame = null;
-    if (!one("dialog[open]")) updateActiveNavFromScroll();
+    if (byId("settingsPage").hidden && byId("repositoryHealthSection").hidden && byId("organizationPage").hidden && !one("dialog[open]")) updateActiveNavFromScroll();
   });
 }, { passive: true });
 byId("exportButton").addEventListener("click", exportCsv);
@@ -2512,14 +2709,16 @@ byId("mobileMenu").addEventListener("click", () => one(".sidebar").classList.tog
 window.addEventListener("popstate", () => {
   state.selectedMemberLogin = personLoginFromUrl();
   renderMembers();
+  syncDedicatedPageFromLocation();
 });
 
 if (!hydrateReportCache()) render();
 populateTimezoneOptions(state.testHealthAudit.schedule.timezone, "testHealthAuditTimezone");
 Promise.allSettled([
   loadPolicy(), loadLatestSnapshot({ fallbackToLatest: true }), loadLatestTestHealth(), loadLatestContainerSecurity(),
-  loadSchedule(), loadTestHealthAuditStatus({ syncEditor: true }), loadContainerScanStatus({ syncEditor: true }), loadAdminSession()
+  loadSchedule(), loadBacklogCalendar(), loadTestHealthAuditStatus({ syncEditor: true }), loadContainerScanStatus({ syncEditor: true }), loadAdminSession()
 ]);
+syncDedicatedPageFromLocation();
 setInterval(() => loadLatestTestHealth({ silent: true }), CI_REFRESH_INTERVAL);
 setInterval(() => loadLatestSnapshot({ silent: true }), BACKLOG_SNAPSHOT_POLL_INTERVAL);
 setInterval(() => loadTestHealthAuditStatus(), TEST_HEALTH_AUDIT_POLL_INTERVAL);

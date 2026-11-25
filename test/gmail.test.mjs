@@ -4,14 +4,13 @@ import { chmod, mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildGmailAcknowledgementConfirmation,
-  buildGmailAcknowledgementExpired,
-  buildGmailOverallMessage,
-  buildGmailPriorityReminder,
-  buildGmailWarnDigest,
+  buildGmailManagerSummaryMessage,
+  buildGmailPersonBacklogMessage,
   normalizeGmailConfig,
   readStoredGmailConfig,
+  resolveGmailConfigUpdate,
   saveStoredGmailConfig,
+  selectHighestBacklogPerson,
   sendGmailMessage,
   storedGmailStatus,
   verifyGmailConfig
@@ -47,6 +46,21 @@ test("normalizes Gmail addresses and the spaced Google App Password", () => {
   });
   assert.throws(() => normalizeGmailConfig({ ...config, senderEmail: "bad address" }), /Google account/);
   assert.throws(() => normalizeGmailConfig({ ...config, appPassword: "normal-password" }), /16-character/);
+});
+
+test("updates only the sample recipient without asking for the stored App Password again", () => {
+  const current = normalizeGmailConfig(config);
+  assert.deepEqual(resolveGmailConfigUpdate({
+    senderEmail: "backlog.bot@example.com",
+    recipientEmail: "new-recipient@example.com"
+  }, current), {
+    config: { ...current, recipientEmail: "new-recipient@example.com" },
+    credentialsChanged: false
+  });
+  assert.throws(() => resolveGmailConfigUpdate({
+    senderEmail: "another-sender@example.com",
+    recipientEmail: "new-recipient@example.com"
+  }, current), /App Password when changing the sender/);
 });
 
 test("stores the Gmail App Password privately and never exposes it in status", async () => {
@@ -86,6 +100,15 @@ test("sends bounded Gmail messages to the configured recipient", async () => {
   assert.equal(transport.closed, true);
 });
 
+test("can send a weekly personal report to its mapped work email without changing config", async () => {
+  const transport = fakeTransport();
+  await sendGmailMessage(config, {
+    subject: "Weekly backlog", text: "Plain text", html: "<b>HTML</b>"
+  }, { recipientEmail: "Alice.Ops@Company.com", createTransportImpl: transport.createTransportImpl });
+  assert.equal(transport.calls[0].message.to, "alice.ops@company.com");
+  assert.equal(normalizeGmailConfig(config).recipientEmail, "engineering@example.com");
+});
+
 const backlog = {
   org: "example", generatedAt: "2026-09-03T03:00:00Z",
   summary: { totalActions: 4, neglectScore: 118, nukeActions: 1, criticalActions: 1, newActions: 1, ghostActions: 1 },
@@ -95,35 +118,90 @@ const backlog = {
   }] }]
 };
 
-test("renders grounded Gmail overall, priority, WARN, and acknowledgement messages", () => {
-  const overall = buildGmailOverallMessage(backlog, {
-    summary: { runsInCi: 2, presentButNotRunning: 3, noTests: 4 }
-  }, { dashboardUrl: "https://backlog.example.com", timezone: "Asia/Ho_Chi_Minh" });
-  assert.match(overall.subject, /example overall report/);
-  assert.match(overall.text, /Runs in CI|runs in CI/);
-  assert.match(overall.html, /Neglect leaderboard/);
-  assert.doesNotMatch(overall.html, /Fix <unsafe>/);
-
-  const selected = { person: backlog.people[0], item: backlog.people[0].items[0] };
-  const priority = buildGmailPriorityReminder(selected, {
-    dashboardUrl: "https://backlog.example.com", acknowledgementUrl: "https://backlog.example.com/acknowledge?token=signed"
+test("selects the highest action count deterministically and renders only that person's backlog", () => {
+  const report = {
+    ...backlog,
+    people: [
+      backlog.people[0],
+      {
+        id: "bob", login: "bob", neglectScore: 217,
+        items: [
+          { kind: "issue", level: "warn", repository: "example/web", number: 8, age: 10, score: 8, title: "Warn detail stays hidden", url: "https://github.com/example/web/issues/8" },
+          { kind: "review", level: "new", repository: "example/api", number: 9, age: 2, score: 0, title: "New detail stays hidden", url: "https://github.com/example/api/pull/9" },
+          { kind: "pull", level: "nuke", repository: "example/core", number: 10, age: 100, score: 60, title: "Lower-ranked nuke", url: "https://github.com/example/core/pull/10" },
+          { kind: "pull", level: "crit", repository: "example/api", number: 11, age: 40, score: 44, title: "Critical priority", url: "https://github.com/example/api/pull/11" },
+          { kind: "issue", level: "nuke", repository: "example/core", number: 12, age: 120, score: 105, ghost: true, title: "Highest-ranked nuke <unsafe>", url: "https://github.com/example/core/issues/12" }
+        ]
+      }
+    ]
+  };
+  const person = selectHighestBacklogPerson(report);
+  assert.equal(person.login, "bob");
+  const message = buildGmailPersonBacklogMessage(report, person, {
+    dashboardUrl: "https://backlog.example.com", timezone: "Asia/Ho_Chi_Minh", sample: true
   });
-  assert.match(priority.subject, /NUKE/);
-  assert.match(priority.html, /Acknowledge for 24h/);
-  assert.doesNotMatch(priority.html, /Fix <unsafe>/);
+  assert.match(message.subject, /SAMPLE · @bob weekly backlog · 5 actions/);
+  assert.match(message.text, /Assigned issues: 2/);
+  assert.match(message.text, /Pending review requests: 1/);
+  assert.match(message.text, /NUKE 2 \| CRIT 1 \| WARN 1 \| NEW 1/);
+  assert.ok(message.text.indexOf("example/core#12") < message.text.indexOf("example/core#10"));
+  assert.ok(message.text.indexOf("example/core#10") < message.text.indexOf("example/api#11"));
+  assert.match(message.html, /personal report card/);
+  assert.match(message.html, /example\/core#12/);
+  assert.match(message.html, /example\/api#11/);
+  assert.doesNotMatch(message.html, /example\/web#8/);
+  assert.doesNotMatch(message.html, /example\/api#9/);
+  assert.doesNotMatch(message.html, /<unsafe>/);
+  assert.match(message.html, /Highest-ranked nuke &lt;unsafe&gt;/);
+  assert.doesNotMatch(message.text, /example\/api#4/);
+});
 
-  const warn = buildGmailWarnDigest(backlog, [selected], { dashboardUrl: "https://backlog.example.com" });
-  assert.match(warn.subject, /WARN/);
-  assert.match(warn.text, /example\/api#4/);
+test("renders the manager summary as a score ranking with only one top item per member", () => {
+  const report = {
+    ...backlog,
+    people: [
+      {
+        ...backlog.people[0],
+        items: [
+          ...backlog.people[0].items,
+          { level: "warn", repository: "example/api", number: 5, age: 10, score: 8, title: "Alice lower item", url: "https://github.com/example/api/issues/5" }
+        ]
+      },
+      {
+        id: "bob", login: "bob", neglectScore: 120,
+        items: [
+          { level: "nuke", repository: "example/web", number: 8, age: 130, score: 105, ghost: true, title: "Bob top <unsafe>", url: "https://github.com/example/web/issues/8" },
+          { level: "crit", repository: "example/web", number: 9, age: 40, score: 15, title: "Bob lower item", url: "https://github.com/example/web/issues/9" }
+        ]
+      },
+      { id: "unassigned", login: "unassigned", neglectScore: 999, items: [{ level: "nuke", score: 999 }] }
+    ]
+  };
+  const message = buildGmailManagerSummaryMessage(report, {
+    dashboardUrl: "https://backlog.example.com", timezone: "Asia/Ho_Chi_Minh", sample: true
+  });
+  assert.equal(message.memberCount, 2);
+  assert.equal(message.actionCount, 4);
+  assert.match(message.subject, /SAMPLE · example manager summary · 2 members/);
+  assert.ok(message.text.indexOf("@bob") < message.text.indexOf("@alice"));
+  assert.match(message.text, /example\/web#8/);
+  assert.match(message.text, /example\/api#4/);
+  assert.doesNotMatch(message.text, /example\/web#9/);
+  assert.doesNotMatch(message.text, /example\/api#5/);
+  assert.doesNotMatch(message.text, /@unassigned/);
+  assert.doesNotMatch(message.html, /<unsafe>/);
+  assert.match(message.html, /Bob top &lt;unsafe&gt;/);
+  assert.match(message.html, /border-left:4px solid #e11d48/);
+  assert.match(message.html, /background:#fff1f3/);
+  assert.match(message.html, /background:#9f1239;color:#fff/);
+});
 
-  const confirmation = buildGmailAcknowledgementConfirmation({
-    githubLogin: "alice", repository: "example/api", number: 4
-  }, { snoozedUntil: "2026-09-05T04:00:00Z" }, { timezone: "Asia/Ho_Chi_Minh" });
-  assert.match(confirmation.text, /acknowledged for 24h/i);
-
-  const expired = buildGmailAcknowledgementExpired(selected, {
-    snoozedUntil: "2026-09-05T04:00:00Z"
-  }, { timezone: "Asia/Ho_Chi_Minh" });
-  assert.match(expired.subject, /NUKE unresolved/);
-  assert.match(expired.text, /Priority reminders are active again/);
+test("renders an all-clear personal report for a manager with no open actions", () => {
+  const message = buildGmailPersonBacklogMessage(backlog, {
+    id: "manager", login: "manager", neglectScore: 0, items: []
+  }, { dashboardUrl: "https://backlog.example.com" });
+  assert.match(message.subject, /@manager weekly backlog · 0 actions/);
+  assert.match(message.text, /Open actions: 0/);
+  assert.match(message.text, /Authored pull requests: 0/);
+  assert.match(message.html, /All clear — no open backlog actions/);
 });

@@ -13,7 +13,7 @@ All collection, ownership, age calculation, GHOST detection, scoring, and test-h
 - [Accountability and scoring](#accountability-and-scoring)
 - [Deterministic three-way test execution audit](#deterministic-three-way-test-execution-audit)
 - [Scheduled delivery configuration](#scheduled-delivery-configuration)
-- [Google Chat, Telegram, and Gmail delivery](#google-chat-telegram-and-gmail-delivery)
+- [Google Chat and Gmail delivery](#google-chat-and-gmail-delivery)
 - [Development and verification](#development-and-verification)
 - [Project layout](#project-layout)
 - [Troubleshooting](#troubleshooting)
@@ -52,7 +52,6 @@ flowchart LR
     FILES --> NOTIFY[Notification delivery worker]
     DB --> NOTIFY
     NOTIFY --> SPACE[Google Chat Space]
-    NOTIFY --> TELEGRAM[Telegram chat]
     NOTIFY --> GMAIL[Gmail recipient]
 ```
 
@@ -67,14 +66,14 @@ The major runtime components are:
 | `ci-refresh` | `backlog-atlas-ci-refresh` | Inventories GitHub Actions workflow-file presence every 5 minutes | Long-running |
 | `test-health-audit` | `backlog-atlas-test-health-audit` | Runs queued strict test-file, CI-wiring, and observed-runner audits manually or once per configured local day | Long-running |
 | `trivy-scan` | `backlog-atlas-trivy-scan` | Discovers GHCR packages and scans the newest tagged immutable digest sequentially; supports all-package schedules and one-package on-demand scans | Long-running |
-| `notification-delivery` | `backlog-atlas-notification-delivery` | Fans weekly reports and continuous WARN/CRIT/NUKE reminders out to Google Chat, Telegram, and Gmail | Long-running |
+| `notification-delivery` | `backlog-atlas-notification-delivery` | Sends Google Chat reports/reminders and weekly per-person Gmail summaries | Long-running |
 | `runner` | `backlog-atlas-report-runner` | Generates the complete backlog and strict test-health reports | On-demand `tools` profile |
 
 Three named volumes survive normal container recreation:
 
 | Volume | Contents |
 |---|---|
-| `backlog-data` | Immutable reports, latest-report pointers, refresh control/status files, organization registry, and private GitHub/Chat/Telegram/Gmail credentials |
+| `backlog-data` | Immutable reports, latest-report pointers, refresh control/status files, organization registry, and private GitHub/Chat/Gmail credentials |
 | `mariadb-data` | MariaDB data files |
 | `trivy-cache` | Trivy vulnerability databases; each image scan uses an isolated in-memory artifact cache, while registry credentials live in a temporary directory removed after each scan |
 
@@ -109,7 +108,7 @@ The five-minute `ci-refresh` component is intentionally cheaper and answers only
 
 `server.mjs` loads the newest valid report across MariaDB and immutable files, exposes it through `/api`, and serves the dependency-free UI in `public/`. The browser never calls GitHub directly.
 
-The notification worker reads the schedule, recipient mappings, and reminder-event ledger from MariaDB, private Google Chat, Telegram, and Gmail credentials from `backlog-data`, and the latest reports from the shared report loaders. When a weekly delivery is due and the backlog is fresh, it sends the report through every configured channel. Google Chat receives its overall message, leaderboard, and mapped per-person thread; Telegram receives a compact overall report with the leaderboard and dashboard button; Gmail receives an HTML and plain-text overall report. When continuous reminders are enabled, WARN is summarized twice per week while the highest-due human-owned CRIT or NUKE action is sent independently to every configured channel. Unique delivery keys and persisted send history prevent duplicates after restarts.
+The notification worker reads the schedule, member roles, recipient mappings, and reminder-event ledger from MariaDB, private Google Chat and Gmail credentials from `backlog-data`, and the latest reports from the shared report loaders. Administrators explicitly classify mapped members as `developer` or `manager`; Backlog Atlas does not infer employment roles from GitHub permissions. When weekly delivery is due and the backlog is fresh, Google Chat receives its organization message, leaderboard, and mapped per-person thread. Enabled developer work emails receive one personal report card: all severity and work-type totals followed by NUKE and CRIT actions ranked by points. Enabled manager work emails receive two separate messages: the organization member ranking with exactly one highest-scoring item per person, plus the manager's own personal report card. A manager with no open actions still receives a zero-action all-clear personal card. Gmail is weekly-only and never receives priority reminders or acknowledgement lifecycle mail. Google Chat handles the continuous reminder stream. Unique delivery keys and persisted send history prevent duplicates after restarts.
 
 ## Run with Docker
 
@@ -165,6 +164,8 @@ After setup, unauthenticated viewers can read reports and refresh an organizatio
 
 The official Node.js MariaDB connector uses a bounded connection pool. All tables use InnoDB, `utf8mb4`, foreign keys, and UTC timestamps. The initial schema is [db/migrations/001_initial.sql](db/migrations/001_initial.sql).
 
+The complete relationship model, write/read paths, retention rules, lossless compaction procedure, and optional future cold-archive design are documented in [docs/database-design.md](docs/database-design.md).
+
 Important configuration:
 
 ```text
@@ -189,7 +190,19 @@ npm run db:import -- --data-dir data
 
 `db:init` combines both operations. Migrations are ordered, checksum-protected, and serialized with a MariaDB advisory lock. The importer is idempotent; legacy test-health artifacts with incomplete classifications are rejected while their valid backlog half can still be indexed.
 
-Completed cycles are written in one transaction. The normalized tables support filtering and trends, while `backlog_reports` and `test_health_reports` retain the exact deterministic JSON payload. API loaders merge MariaDB and file history by organization and generation time, prefer the database for equal reports, and fall back to immutable files if MariaDB cannot be read.
+Completed cycles are written in one transaction. Exact report payloads are stored as gzip-compressed JSON with a SHA-256 integrity hash. The reader supports both compressed rows and legacy JSON rows during migration, so old history remains accessible throughout an upgrade. `backlog_run_summaries` keeps a small, time-indexed summary for heatmaps and long-range queries without decompressing full reports.
+
+Backlog collection can run every 15 minutes, but the normalized `backlog_items` and `accountability_actions` representation is a derived search index rather than the source of truth. One detailed checkpoint is retained per organization per UTC day; every intervening collection remains available as an exact compressed report. This avoids indexing the same open issue or PR roughly 96 times per day without reducing report resolution.
+
+Existing installations can migrate losslessly in resumable batches:
+
+```bash
+docker compose --profile maintenance run --rm db-compact
+```
+
+The compactor verifies every gzip payload against SHA-256 before clearing its redundant uncompressed copy. It then retains the newest normalized checkpoint for each UTC day and removes only derived duplicates whose exact report is already verified. It does not drop report history. The command is restart-safe; rerunning it continues with remaining legacy rows. Physical InnoDB files may not shrink immediately, but their freed pages are reusable. A production `OPTIMIZE TABLE` rebuild should be planned separately during a maintenance window only when returning disk space to the operating system is necessary.
+
+API loaders merge MariaDB and file history by organization and generation time, prefer the database for equal reports, and fall back to immutable files if MariaDB cannot be read.
 
 The health endpoint reports database connectivity:
 
@@ -209,14 +222,12 @@ Open <http://localhost:4173>. Until a real snapshot exists, the app shows an emp
 
 ## Dashboard and API boundaries
 
-The dashboard has six user-facing areas:
+The dashboard has five user-facing areas:
 
 - **Neglect report** — organization totals, ranking, filters, severity transitions, trends, and per-person queues
-- **People** — active token-visible organization members; clicking a member opens that person's internal detail view
-- **Repositories** — repository metadata, token-visible owner/team evidence, backlog totals, policy tier, and latest test health
-- **Test health** — the exact `runs-in-CI`, `present-but-not-running`, and `no-tests` classifications and their evidence
-- **Image security** — digest-pinned Trivy findings for the newest tagged GHCR package version, with CRITICAL/HIGH counts, CRITICAL/HIGH-only fixable totals, failures, one-package or all-package manual scans, and configurable daily scheduling. Scans execute one package at a time and publish each result to the dashboard immediately.
-- **Schedule** — weekly report day/time, continuous reminder control, Google Chat webhook, Telegram bot/chat, tests, manual overall sends, and member mappings
+- **Organization** — a dedicated, bookmarkable `/organization` page combining active token-visible GitHub members with repository metadata, token-visible owner/team evidence, backlog totals, policy tier, test health, and image risk
+- **Repository health** — a dedicated, bookmarkable `/repository-health` page with two deterministic subsections: exact `runs-in-CI`, `present-but-not-running`, and `no-tests` classifications, plus digest-pinned Trivy findings for the newest tagged GHCR package version. Image results include CRITICAL/HIGH counts, CRITICAL/HIGH-only fixable totals, explicit no-fix-patch evidence, failures, and one-package or all-package manual scans. Automatic scanning uses a configurable 12-hour per-package cooldown by default, selects the oldest expired package, runs one package at a time, and publishes each result immediately.
+- **Settings** — a dedicated, bookmarkable `/settings` page for weekly report timing, Google Chat reminder control, Google Chat webhook, Gmail account, personal sample sends, member roles, and recipient mappings
 - **Help** — scoring and interpretation guidance
 
 The browser is a view/controller over stored reports. Collection credentials remain on the server/worker side, and the browser never makes direct GitHub API calls.
@@ -240,15 +251,12 @@ Important endpoints:
 | `GET/PUT/DELETE` | `/api/github-auth` | Inspect, save/verify, or disconnect the GitHub credential |
 | `GET/PUT` | `/api/schedule` | Read or update the delivery schedule |
 | `GET/PUT/DELETE` | `/api/google-chat` | Inspect, save, or remove the Chat webhook |
-| `PUT` | `/api/google-chat/recipients` | Save GitHub-login to Google Chat/Telegram mention mappings |
+| `PUT` | `/api/google-chat/recipients` | Save GitHub-login to work-email/Google Chat identity mappings |
 | `POST` | `/api/google-chat/test` | Send a bounded Chat webhook test |
 | `POST` | `/api/google-chat/overall` | Send the current overall report and leaderboard |
-| `GET/PUT/DELETE` | `/api/telegram` | Inspect, verify, or remove Telegram bot settings |
-| `POST` | `/api/telegram/test` | Send one explicit Telegram connection test |
-| `POST` | `/api/telegram/overall` | Send the current overall report to Telegram |
 | `GET/PUT/DELETE` | `/api/gmail` | Inspect, verify, or remove Gmail SMTP settings |
-| `POST` | `/api/gmail/test` | Send one explicit Gmail connection test |
-| `POST` | `/api/gmail/overall` | Send the current overall report by email |
+| `POST` | `/api/gmail/person-sample` | Send the highest-action person's real report to the configured sample recipient |
+| `POST` | `/api/gmail/manager-sample` | Send the real manager member-ranking report to the configured sample recipient |
 
 `GET /api/backlog` remains as a legacy live endpoint.
 
@@ -440,32 +448,32 @@ The latest deterministic test-health JSON is available from `GET /api/test-healt
 
 ## Scheduled delivery configuration
 
-The dashboard Schedule dialog provides a recurring Monday–Sunday picker, a 24-hour time control, an IANA timezone selector, and a separate continuous-reminder switch. The selected timezone controls weekly report and WARN-digest timing plus displayed timestamps; CRIT and NUKE selection runs continuously regardless of local day or hour. Existing schedules without timezone data default to `Asia/Ho_Chi_Minh`. With MariaDB configured, the choice is saved to `delivery_schedules` and mirrored to the shared data volume for rollback compatibility. It is available through:
+The dashboard's dedicated **Settings** page (`/settings`) provides a recurring Monday–Sunday picker, a 24-hour time control, an IANA timezone selector, and a separate continuous-reminder switch. It is a normal in-app page rather than a popup, so it can be bookmarked and supports browser Back navigation. The selected timezone controls weekly report and WARN-digest timing plus displayed timestamps; CRIT and NUKE selection runs continuously regardless of local day or hour. Existing schedules without timezone data default to `Asia/Ho_Chi_Minh`. With MariaDB configured, the choice is saved to `delivery_schedules` and mirrored to the shared data volume for rollback compatibility. It is available through:
 
 ```text
 GET /api/schedule
 PUT /api/schedule
 ```
 
-Schedule changes require an authenticated dashboard administrator. Weekly delivery and priority reminders can be armed after at least one channel—Google Chat, Telegram, or Gmail—is configured. One schedule fans the same report evidence out to every configured channel.
+Schedule changes require an authenticated dashboard administrator. Weekly delivery can be armed after Google Chat or Gmail is configured. Priority reminders require Google Chat because Gmail is weekly-only. One schedule controls the weekly cycle for both channels.
 
-## Google Chat, Telegram, and Gmail delivery
+## Google Chat and Gmail delivery
 
-The `notification-delivery` service supports three independent channels. Google Chat uses an incoming Space webhook and keeps its weekly organization report, leaderboard, and mapped per-person messages in one thread. Telegram uses the HTTPS Bot API and sends one compact weekly organization report containing the leaderboard and a dashboard button. Gmail uses authenticated Gmail SMTP with a Google App Password and sends multipart HTML/plain-text email to one configured report mailbox.
+The `notification-delivery` service supports two independent channels. Google Chat uses an incoming Space webhook and keeps its weekly organization report, leaderboard, mapped per-person messages, and reminder stream in Chat. Gmail uses authenticated Gmail SMTP with a Google App Password and sends one multipart HTML/plain-text personal backlog per enabled work-email mapping during the weekly cycle.
 
 Each cycle begins with the colorful organization summary, followed by a deterministic top-three human neglect leaderboard in the same thread. Shared queues and bot identities are excluded. Every ranked entry names its highest-scoring stale item and adds a short grounded EN+VI roast; ranking and evidence remain code-computed rather than model-generated.
 
 1. Create a Space and add the intended team members.
 2. In Google Chat, open **Apps & integrations → Add webhooks** and copy the webhook URL.
-3. Sign in as a dashboard administrator and open **Schedule**.
+3. Sign in as a dashboard administrator and open **Settings** from the sidebar.
 4. Save the masked webhook URL. Saving does not send a message.
 5. Add a numeric Google Chat user ID for each GitHub member who should be mentioned.
 6. Use **Send test** to make the first external post.
 7. Enable scheduled delivery and save the weekday/time.
 
-The webhook is stored as `/app/data/google-chat-webhook` with mode `0600` in the private `backlog-data` volume and is never stored in MariaDB or returned to the browser. Cross-channel recipient mappings and idempotent delivery history are stored in MariaDB. A mapping may contain a Google Chat numeric user ID, a Telegram `@username`, or both. Disconnecting Google Chat leaves the schedule armed when Telegram is connected; otherwise it safely disarms both schedule modes.
+The webhook is stored as `/app/data/google-chat-webhook` with mode `0600` in the private `backlog-data` volume and is never stored in MariaDB or returned to the browser. Cross-channel recipient mappings and idempotent delivery history are stored in MariaDB. A mapping may contain a work email, Google Chat numeric user ID, or both. Weekly Gmail sends use the mapped work email; the Gmail configuration's sample recipient is used only by the explicit highest-count sample action. Disconnecting Google Chat leaves weekly delivery armed when Gmail is connected but disables reminders because Gmail never sends them.
 
-The worker waits for a backlog snapshot no older than `NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES` (30 by default). Its unique key is organization plus local calendar week/day, so container restarts cannot produce a second scheduled delivery for the same date. People are mentioned in Google Chat only when they have an enabled numeric Chat ID and open actions. Telegram uses an enabled mapped `@username` in leaderboard entries and personal priority reminders; otherwise it falls back to the grounded GitHub login and never guesses identities.
+The worker waits for a backlog snapshot no older than `NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES` (30 by default). Its unique key is organization plus local calendar week/day, so container restarts cannot produce a second scheduled delivery for the same date. People are mentioned in Google Chat only when they have an enabled numeric Chat ID and open actions.
 
 ### Continuous WARN/CRIT/NUKE reminders
 
@@ -473,15 +481,15 @@ The reminder switch enables a bounded workday stream: Monday–Friday from 08:00
 
 For every due CRIT or NUKE action, code calculates `dueRatio × scoreFactor × ageBoost × fairness`. `dueRatio` is elapsed minutes divided by the level interval; `scoreFactor` is `1 + itemScore / 60`; `ageBoost` grows from 1 to 2 as an item moves beyond its severity threshold; and `fairness` is `1 / (1 + reminders sent to that person in the previous six hours)`. The highest result wins, with a stable hash used only to break exact ties. The existing item score already contains severity, GHOST, and repository-criticality effects. Shared queues, bots, NEW, and WARN actions are excluded from the individual priority queue.
 
-One unique database delivery key is claimed before every fanout, and each successful logical priority send is recorded in `priority_reminder_events`, so restarts and overlapping polls cannot bypass the global or same-item interval. Every reminder is an independent top-level message in both channels. Google Chat requests are serialized at least 1.1 seconds apart; Telegram requests are serialized at least 3.2 seconds apart. Both clients retry HTTP 429, server, and transient network failures with bounded exponential backoff. Reminder selection, timing, and message evidence are deterministic; no LLM participates.
+One unique database delivery key is claimed before every fanout, and each successful logical priority send is recorded in `priority_reminder_events`, so restarts and overlapping polls cannot bypass the global or same-item interval. Every Google Chat reminder is an independent top-level message. The Chat client serializes requests at least 1.1 seconds apart and retries HTTP 429, server, and transient network failures with bounded exponential backoff. Reminder selection, timing, and message evidence are deterministic; no LLM participates.
 
-Each CRIT/NUKE reminder includes an **Acknowledge for 24h** control. Telegram uses a URL inline-keyboard button. Google Chat uses an `openLink` card button when `BACKLOG_DASHBOARD_URL` is HTTPS; for an internal HTTP dashboard it emits a normal Chat hyperlink instead, because Google Chat upgrades card-button HTTP targets to HTTPS. Both open `/acknowledge` on the configured dashboard, where the user confirms the action before any state changes. The link contains a signed, expiring bearer token scoped to the exact organization and accountability action. Backlog Atlas stores only the resulting acknowledgement—not the token—and excludes that action from reminder selection until `snoozed_until`. If GitHub still reports the action after 24 hours, its normal CRIT/NUKE interval resumes automatically.
+Each CRIT/NUKE reminder includes an **Acknowledge for 24h** control. Google Chat uses an `openLink` card button when `BACKLOG_DASHBOARD_URL` is HTTPS; for an internal HTTP dashboard it emits a normal Chat hyperlink instead, because Google Chat upgrades card-button HTTP targets to HTTPS. The control opens `/acknowledge` on the configured dashboard, where the user confirms the action before any state changes. The link contains a signed, expiring bearer token scoped to the exact organization and accountability action. Backlog Atlas stores only the resulting acknowledgement—not the token—and excludes that action from reminder selection until `snoozed_until`. If GitHub still reports the action after 24 hours, its normal CRIT/NUKE interval resumes automatically.
 
 The signing key is generated automatically on first use and stored at `/app/data/acknowledgement-secret` with file mode `0600` in the shared private Docker volume. Treat acknowledgement links as bearer links: anyone who receives one can pause that exact action, but cannot alter the signed owner, repository, type, number, or snooze duration. A `GET` only validates and displays the confirmation page; the MariaDB write happens through an explicit `POST`, preventing link-preview crawlers from acknowledging reminders.
 
-The first successful acknowledgement also posts one confirmation to every configured notification channel. Google Chat replies in the original reminder thread when the signed reminder contains a thread key; Telegram posts in the configured chat; Gmail sends to the configured report mailbox. Reopening the page or replaying the same POST while the acknowledgement is active neither extends the window nor sends duplicate confirmations. Since this is a bearer-link flow rather than channel OAuth, confirmation text says the reminder was acknowledged *for* the mapped owner and does not claim the clicker's identity was verified.
+The first successful acknowledgement posts one Google Chat confirmation in the original reminder thread when the signed reminder contains a thread key. Gmail does not receive acknowledgement mail. Reopening the page or replaying the same POST while the acknowledgement is active neither extends the window nor sends duplicate confirmations. Since this is a bearer-link flow rather than channel OAuth, confirmation text says the reminder was acknowledged *for* the mapped owner and does not claim the clicker's identity was verified.
 
-When the 24-hour window expires, the notification worker checks it during the next workday reminder window. If the exact action is gone or is no longer CRIT/NUKE, the acknowledgement is closed silently. If it remains CRIT/NUKE, the worker sends one **Acknowledgement expired · still unresolved** message through Google Chat, Telegram, and Gmail when configured, marks the expiry notification complete, and resumes normal priority reminders. Failed expiry sends are released for retry after 15 minutes within a later work window. The expiry notice is also recorded as a logical priority send, so the global 60-minute gap prevents an ordinary reminder from following immediately.
+When the 24-hour window expires, the notification worker checks it during the next workday reminder window. If the exact action is gone or is no longer CRIT/NUKE, the acknowledgement is closed silently. If it remains CRIT/NUKE, the worker sends one **Acknowledgement expired · still unresolved** Google Chat message, marks the expiry notification complete, and resumes normal priority reminders. Failed expiry sends are released for retry after 15 minutes within a later work window. The expiry notice is also recorded as a logical priority send, so the global 60-minute gap prevents an ordinary reminder from following immediately.
 
 Everything posted in the Space is visible to all Space members. Treat the webhook URL as a password and rotate it from Google Chat if it is ever exposed.
 
@@ -492,36 +500,23 @@ GET|PUT|DELETE /api/google-chat
 PUT            /api/google-chat/recipients
 POST           /api/google-chat/test
 POST           /api/google-chat/overall
-GET|PUT|DELETE /api/telegram
-POST           /api/telegram/test
-POST           /api/telegram/overall
 GET|PUT|DELETE /api/gmail
-POST           /api/gmail/test
-POST           /api/gmail/overall
+POST           /api/gmail/person-sample
 PUT            /api/schedule
 ```
-
-### Telegram setup
-
-1. Open `@BotFather` in Telegram, run `/newbot`, and copy the generated bot token.
-2. Add the bot to the destination group or channel. A channel must allow the bot to post. For a private chat, open the bot and send `/start` first.
-3. Obtain the numeric destination chat ID, such as `-1001234567890`, or use a public `@channel` username.
-4. Open **Schedule**, enter the masked bot token and Chat ID, then choose **Save & verify**. Backlog Atlas calls `getMe` and `getChat`; verification sends no message.
-5. Use **Send test** for an explicit connection message or **Send overall report** for the current real report.
-
-The normalized token, chat ID, and verified display metadata are stored in `/app/data/telegram.json` with mode `0600`. Status responses expose the chat ID/title and bot username but never return the bot token. Disconnecting Telegram leaves Google Chat intact; the schedule is disarmed only when no delivery channel remains.
 
 ### Gmail setup
 
 1. Enable 2-Step Verification on the Google account used as the sender.
 2. Create a Google App Password for Backlog Atlas. Do not enter the account's normal password.
-3. In **Schedule → Gmail**, enter the sender account, 16-character App Password, and destination report email.
-4. Select **Save & verify**. SMTP authentication is checked without sending mail.
-5. Select **Send test** to deliver one connection email, or **Send overall report** to send the current snapshot immediately.
+3. In **Settings → Gmail**, enter the sender account, 16-character App Password, and your sample-recipient email.
+4. Select **Save changes**. First setup and sender/App Password changes verify SMTP authentication without sending mail. Changing only the sample recipient reuses the stored credential and does not ask for the App Password again.
+5. Map GitHub members to work emails under **Delivery identities**.
+6. Select **Send highest-count sample** to send the real personal report for the human with the most open actions only to your sample-recipient address.
 
-The normalized Gmail configuration is stored in `/app/data/gmail.json` with mode `0600`. API and UI status expose only sender/recipient addresses and never return the App Password. Gmail receives weekly reports and the same WARN/CRIT/NUKE and acknowledgement lifecycle notifications as the other configured channels.
+The normalized Gmail configuration is stored in `/app/data/gmail.json` with mode `0600`. API and UI status expose only sender/sample-recipient addresses and never return the App Password. Weekly Gmail delivery sends each mapped person only their own backlog. It sends at most once per weekly delivery claim and never sends reminders or acknowledgement lifecycle messages.
 
-Compose sets `DELIVERY_SETTINGS_ADMIN_REQUIRED=true`. Telegram, Google Chat, and Gmail credentials, recipient mappings, test sends, manual overall reports, and schedule changes require an authenticated administrator session. Report dashboards remain visible without signing in.
+Compose sets `DELIVERY_SETTINGS_ADMIN_REQUIRED=true`. Google Chat and Gmail credentials, recipient mappings, personal sample sends, manual Chat reports, and schedule changes require an authenticated administrator session. Report dashboards remain visible without signing in.
 
 ## Development and verification
 
@@ -551,7 +546,7 @@ Available commands:
 | `npm run test-health` | Run one strict test-health audit from the command line |
 | `npm run test-health-audit` | Run the manual/daily audit queue worker |
 | `npm run backlog-refresh` | Run the recurring and on-demand backlog worker |
-| `npm run notification-delivery` | Run the Google Chat + Telegram + Gmail schedule poller |
+| `npm run notification-delivery` | Run the Google Chat + Gmail schedule poller |
 | `npm run cycle` | Generate both complete reports and optional summaries |
 | `npm run db:migrate` | Apply MariaDB migrations |
 | `npm run db:import` | Import valid JSON history idempotently |
@@ -584,7 +579,6 @@ backlog-atlas/
 │   ├── snapshot-store.mjs          # Backlog file/DB loading
 │   ├── google-chat-*.mjs           # Webhook formatting and delivery state
 │   ├── priority-reminders.mjs      # Work-window slots and item selection
-│   ├── telegram.mjs                # Bot API storage, formatting, and delivery
 │   ├── gmail.mjs                   # Gmail SMTP storage, formatting, and delivery
 │   └── admin-auth.mjs              # Admin credentials and sessions
 ├── scripts/
@@ -628,9 +622,10 @@ docker compose --profile tools run --rm runner
 
 `ci-refresh` updates only the cheap presence inventory. The three-way test-health report changes after `npm run cycle` or the one-shot runner.
 
-### Google Chat, Telegram, or Gmail does not send
+### Google Chat or Gmail does not send
 
-- Use the channel's **Send test** button to validate its credentials and destination.
+- For Google Chat, use **Send test** to validate the webhook.
+- For Gmail, use **Save changes**, then **Send personal sample** to validate the real personal-report path.
 - Confirm the schedule is armed and the latest backlog is within the configured freshness window.
 - Check `docker compose logs notification-delivery`.
 - For Gmail, confirm 2-Step Verification is enabled and use a Google App Password rather than the normal account password.
