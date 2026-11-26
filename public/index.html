@@ -120,6 +120,7 @@
           </section>
 
           <section class="organization-page" id="organizationPage" aria-labelledby="organizationHeading" hidden>
+            <div id="organizationDirectory">
             <div class="workspace-page-head">
               <div>
                 <p class="kicker"><span></span> Organization</p>
@@ -131,7 +132,6 @@
                   <button type="button" data-organization-scroll="membersSection">People</button>
                   <button type="button" data-organization-scroll="repositoriesSection">Repositories</button>
                 </div>
-                <button type="button" class="secondary" data-close-organization-page>← Back to dashboard</button>
               </div>
             </div>
 
@@ -184,6 +184,56 @@
               <span>Refresh the organization to collect every repository visible to the GitHub token.</span>
             </div>
           </section>
+            </div>
+
+            <section class="person-dashboard" id="personDashboard" aria-labelledby="memberDashboardHeading" hidden>
+              <div class="person-dashboard-head">
+                <div>
+                  <p class="kicker"><span></span> Personal backlog dashboard</p>
+                  <div class="member-detail-person" id="memberDetailPerson"></div>
+                  <p class="member-detail-summary" id="memberDetailSummary"></p>
+                </div>
+                <span class="person-dashboard-updated" id="personDashboardUpdated">Waiting for history</span>
+              </div>
+              <h1 id="memberDashboardHeading" class="sr-only">Personal backlog dashboard</h1>
+
+              <div class="member-detail-metrics person-dashboard-metrics">
+                <div><small>Neglect score</small><strong id="memberDetailScore">0</strong></div>
+                <div><small>Open actions</small><strong id="memberDetailActions">0</strong></div>
+                <div><small>Oldest item</small><strong id="memberDetailOldest">—</strong></div>
+                <div><small>GHOST actions</small><strong id="memberDetailGhosts">0</strong></div>
+                <div class="person-forecast-metric"><small>7-day projection</small><strong id="memberForecastScore">—</strong><span id="memberForecastChange">Collecting history</span></div>
+              </div>
+
+              <section class="report-panel person-history-panel" aria-labelledby="personHistoryHeading">
+                <div class="report-toolbar neglect-heatmap-toolbar">
+                  <div>
+                    <p class="kicker"><span></span> Daily personal history</p>
+                    <h2 id="personHistoryHeading">Score and severity heat map</h2>
+                    <p class="heatmap-description" id="personHistoryStatus">Loading personal observations…</p>
+                  </div>
+                  <div class="calendar-month-control" role="group" aria-label="Choose personal history month">
+                    <button type="button" id="personHistoryPreviousMonth" aria-label="Previous month">←</button>
+                    <strong id="personHistoryMonthLabel">—</strong>
+                    <button type="button" id="personHistoryNextMonth" aria-label="Next month">→</button>
+                  </div>
+                </div>
+                <div class="person-forecast-card" id="personForecastCard" data-direction="unknown">
+                  <div><span>DETERMINISTIC TREND</span><strong id="personForecastTitle">Waiting for enough history</strong></div>
+                  <p id="personForecastDetail">The forecast needs at least three observed days.</p>
+                  <small id="personForecastMethod">No LLM is used for this calculation.</small>
+                </div>
+                <div class="calendar-heatmap" aria-label="Personal daily score and severity matrix">
+                  <div class="calendar-matrix person-history-matrix" id="personHistoryHeatmapDays" role="grid" aria-label="Personal score and severity by day"></div>
+                </div>
+                <div class="calendar-day-detail" id="personHistoryDayDetail" aria-live="polite" hidden></div>
+              </section>
+
+              <section class="report-panel person-actions-panel" aria-labelledby="personActionsHeading">
+                <div class="report-toolbar"><div><p class="kicker"><span></span> Current deterministic snapshot</p><h2 id="personActionsHeading">Open accountability actions</h2></div></div>
+                <div class="member-detail-buckets" id="memberDetailBuckets"></div>
+              </section>
+            </section>
           </section>
 
           <section class="report-panel neglect-heatmap-panel" id="neglectHeatmapSection" aria-labelledby="neglectHeatmapHeading">
@@ -250,7 +300,6 @@
                   <button type="button" data-health-scroll="ciInventorySection">Test health</button>
                   <button type="button" data-health-scroll="containerSecuritySection">Image security</button>
                 </div>
-                <button type="button" class="secondary" data-close-health-page>← Back to dashboard</button>
               </div>
             </div>
 
@@ -374,23 +423,6 @@
       </main>
     </div>
 
-    <dialog class="detail-dialog member-detail-dialog" id="memberDetailDialog" aria-label="Member backlog details">
-      <article class="member-detail" id="memberDetail" hidden>
-        <div class="member-detail-head">
-          <div class="member-detail-person" id="memberDetailPerson"></div>
-          <button type="button" id="closeMemberDetail" aria-label="Close member details">×</button>
-        </div>
-        <p class="member-detail-summary" id="memberDetailSummary"></p>
-        <div class="member-detail-metrics">
-          <div><small>Neglect score</small><strong id="memberDetailScore">0</strong></div>
-          <div><small>Open actions</small><strong id="memberDetailActions">0</strong></div>
-          <div><small>Oldest item</small><strong id="memberDetailOldest">—</strong></div>
-          <div><small>GHOST actions</small><strong id="memberDetailGhosts">0</strong></div>
-        </div>
-        <div class="member-detail-buckets" id="memberDetailBuckets"></div>
-      </article>
-    </dialog>
-
     <dialog class="detail-dialog repository-detail-dialog" id="repositoryDetailDialog" aria-label="Repository details">
       <article class="repository-detail" id="repositoryDetail" hidden></article>
     </dialog>
@@ -436,7 +468,7 @@
 
     <section id="settingsPage" class="settings-page" aria-labelledby="deliverySettingsHeading" hidden>
       <form id="scheduleForm" class="settings-page-form">
-        <div class="settings-page-head"><div><span>SETTINGS</span><h1 id="deliverySettingsHeading">Automation &amp; delivery</h1></div><button type="button" class="secondary" data-close-settings-page>← Back to dashboard</button></div>
+        <div class="settings-page-head"><div><span>SETTINGS</span><h1 id="deliverySettingsHeading">Automation &amp; delivery</h1></div></div>
         <p>Choose the weekly report time and timezone. Priority reminders run only Monday–Friday, 08:00–17:30 in this timezone.</p>
         <div class="schedule-editor">
           <fieldset>
@@ -500,7 +532,7 @@
         <div class="workflow-status" id="chatDeliveryStatus"><i></i><div><strong>Delivery is not armed</strong><span>Configure Google Chat or Gmail, map recipients, then enable scheduled delivery.</span></div></div>
         <div class="chat-delivery-history" id="chatDeliveryHistory">No delivery attempts recorded.</div>
         <p class="form-error" id="scheduleError"></p>
-        <div class="dialog-actions settings-page-actions"><button type="button" data-close-settings-page class="secondary">Back to dashboard</button><button id="saveScheduleButton" class="primary">Save schedule</button></div>
+        <div class="dialog-actions settings-page-actions"><button id="saveScheduleButton" class="primary">Save schedule</button></div>
       </form>
     </section>
 

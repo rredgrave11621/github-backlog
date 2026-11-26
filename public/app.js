@@ -18,7 +18,10 @@ function personLoginFromUrl() {
 
 function updatePersonUrl(login, mode = "replace") {
   const url = new URL(window.location.href);
-  if (login) url.searchParams.set("person", login);
+  if (login) {
+    url.pathname = "/organization";
+    url.searchParams.set("person", login);
+  }
   else url.searchParams.delete("person");
   url.searchParams.delete("severity");
   const next = `${url.pathname}${url.search}${url.hash}`;
@@ -79,6 +82,16 @@ const state = {
     loaded: false
   },
   selectedMemberLogin: personLoginFromUrl(),
+  personHistory: {
+    login: null,
+    month: monthInTimeZone("Asia/Ho_Chi_Minh"),
+    timeZone: "Asia/Ho_Chi_Minh",
+    data: null,
+    loading: false,
+    error: null,
+    selectedDate: null,
+    selectedMetric: "score"
+  },
   backlogCalendar: {
     month: monthInTimeZone("Asia/Ho_Chi_Minh"),
     timeZone: "Asia/Ho_Chi_Minh",
@@ -691,13 +704,13 @@ function renderMembers() {
 }
 
 function renderMemberDetail() {
-  const detail = byId("memberDetail");
   const login = state.selectedMemberLogin;
   const member = (state.data.members || []).find((entry) => entry.login.toLowerCase() === login?.toLowerCase());
   const person = state.data.people.find((entry) => entry.login?.toLowerCase() === login?.toLowerCase());
   if (!member && !person) {
-    detail.hidden = true;
-    if (byId("memberDetailDialog").open) byId("memberDetailDialog").close();
+    byId("organizationDirectory").hidden = false;
+    byId("personDashboard").hidden = true;
+    byId("organizationPage").setAttribute("aria-labelledby", "organizationHeading");
     return false;
   }
 
@@ -729,16 +742,136 @@ function renderMemberDetail() {
       ${matching.length ? matching.map(workItem).join("") : `<div class="member-detail-empty">No tracked actions in this bucket.</div>`}
     </section>`;
   }).join("");
-  detail.hidden = false;
-  const dialog = byId("memberDetailDialog");
-  if (!dialog.open) dialog.showModal();
+  byId("organizationDirectory").hidden = true;
+  byId("personDashboard").hidden = false;
+  byId("organizationPage").setAttribute("aria-labelledby", "memberDashboardHeading");
+  renderPersonHistory();
   return true;
 }
 
 function selectMember(login, { historyMode = "replace" } = {}) {
   state.selectedMemberLogin = String(login || "").trim() || null;
+  state.personHistory = {
+    ...state.personHistory,
+    login: state.selectedMemberLogin,
+    month: monthInTimeZone(state.schedule.timezone),
+    timeZone: state.schedule.timezone,
+    data: null,
+    loading: Boolean(state.selectedMemberLogin),
+    error: null,
+    selectedDate: null,
+    selectedMetric: "score"
+  };
   updatePersonUrl(state.selectedMemberLogin, historyMode);
+  if (byId("organizationPage").hidden) openOrganizationPage({ updateHistory: false });
   renderMembers();
+  if (state.selectedMemberLogin) loadPersonHistory();
+}
+
+const personHistoryMetrics = ["score", "new", "warn", "crit", "nuke"];
+
+function renderPersonHistoryDayDetail(day, selectedMetric = "score") {
+  const detail = byId("personHistoryDayDetail");
+  if (!day?.observed) {
+    detail.hidden = true;
+    return;
+  }
+  detail.hidden = false;
+  detail.innerHTML = `<strong>${escapeHtml(day.date)} · ${selectedMetric.toUpperCase()}</strong><span><b>${day[selectedMetric]}</b> ${selectedMetric === "score" ? "neglect points" : `${selectedMetric.toUpperCase()} actions`} · ${day.total} total actions · ${day.ghosts} GHOST</span>${personHistoryMetrics.map((metric) => `<span class="calendar-detail-severity ${metric} ${metric === selectedMetric ? "selected" : ""}"><i></i>${metric.toUpperCase()} ${day[metric]}</span>`).join("")}<small>Latest personal observation that day: ${escapeHtml(relativeTime(day.generatedAt))}</small>`;
+}
+
+function renderPersonForecast(forecast) {
+  const card = byId("personForecastCard");
+  const score = byId("memberForecastScore");
+  const change = byId("memberForecastChange");
+  if (!forecast?.available) {
+    card.dataset.direction = "unknown";
+    byId("personForecastTitle").textContent = "Waiting for enough history";
+    byId("personForecastDetail").textContent = forecast?.reason || "The forecast needs at least three observed days.";
+    byId("personForecastMethod").textContent = `${forecast?.sampleDays || 0} observed day${forecast?.sampleDays === 1 ? "" : "s"} · no LLM is used.`;
+    score.textContent = "—";
+    change.textContent = "Collecting history";
+    return;
+  }
+  const sign = forecast.change > 0 ? "+" : "";
+  const directionLabel = forecast.direction === "increase" ? "Likely increasing" : forecast.direction === "decrease" ? "Likely decreasing" : "Likely stable";
+  card.dataset.direction = forecast.direction;
+  byId("personForecastTitle").textContent = `${directionLabel} · ${sign}${forecast.change} points`;
+  byId("personForecastDetail").textContent = `If the recent slope continues, the score moves from ${forecast.currentScore} to about ${forecast.projectedScore} over the next ${forecast.horizonDays} days.`;
+  byId("personForecastMethod").textContent = `${forecast.method} · ${forecast.sampleDays} daily points · ${forecast.confidence} confidence (R² ${forecast.rSquared}).`;
+  score.textContent = forecast.projectedScore;
+  change.textContent = `${sign}${forecast.change} points · ${forecast.confidence} confidence`;
+}
+
+function renderPersonHistory() {
+  const history = state.personHistory;
+  const root = byId("personHistoryHeatmapDays");
+  byId("personHistoryMonthLabel").textContent = calendarMonthLabel(history.month, history.timeZone);
+  byId("personHistoryNextMonth").disabled = history.month >= monthInTimeZone(history.timeZone);
+  if (history.loading && !history.data) {
+    byId("personHistoryStatus").textContent = "Loading personal observations…";
+    root.style.setProperty("--calendar-days", 31);
+    root.innerHTML = `<span class="matrix-corner">Metric</span>${Array.from({ length: 31 }, (_, index) => `<span class="matrix-day-head">${index + 1}</span>`).join("")}${personHistoryMetrics.map((metric) => `<span class="matrix-row-label ${metric}"><i></i>${metric.toUpperCase()}</span>${Array.from({ length: 31 }, () => `<span class="matrix-cell loading" aria-hidden="true"></span>`).join("")}`).join("")}`;
+    byId("personHistoryDayDetail").hidden = true;
+    renderPersonForecast(null);
+    return;
+  }
+  if (history.error || !history.data) {
+    byId("personHistoryStatus").textContent = history.error || "No personal history is available yet.";
+    root.innerHTML = "";
+    byId("personHistoryDayDetail").hidden = true;
+    renderPersonForecast(null);
+    return;
+  }
+  const report = history.data;
+  byId("personHistoryStatus").textContent = `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · latest snapshot per day · ${report.timeZone}`;
+  byId("personDashboardUpdated").textContent = report.latestGeneratedAt ? `History updated ${relativeTime(report.latestGeneratedAt)}` : "No observations yet";
+  root.style.setProperty("--calendar-days", report.days.length);
+  const today = dateInTimeZone(report.timeZone);
+  const selectedDay = report.days.find((day) => day.date === history.selectedDate && day.observed)
+    || [...report.days].reverse().find((day) => day.observed);
+  history.selectedDate = selectedDay?.date || null;
+  history.selectedMetric = personHistoryMetrics.includes(history.selectedMetric) ? history.selectedMetric : "score";
+  const header = `<span class="matrix-corner">Metric</span>${report.days.map((day) => `<span class="matrix-day-head ${day.date === today ? "today" : ""}">${Number(day.date.slice(-2))}</span>`).join("")}`;
+  const rows = personHistoryMetrics.map((metric) => {
+    const maximum = Math.max(0, ...report.days.filter((day) => day.observed).map((day) => day[metric]));
+    const cells = report.days.map((day) => {
+      if (!day.observed) return `<span class="matrix-cell missing ${day.date > today ? "future" : ""}" role="gridcell" aria-label="${escapeHtml(day.date)}: no snapshot">—</span>`;
+      const value = day[metric];
+      const selected = history.selectedDate === day.date && history.selectedMetric === metric;
+      const label = `${day.date}: ${value} ${metric === "score" ? "neglect points" : `${metric} actions`}`;
+      return `<button type="button" class="matrix-cell observed ${metric === "score" ? "score-cell" : ""} heat-${calendarIntensity(value, maximum)} ${selected ? "selected" : ""} ${day.date === today ? "today" : ""}" data-person-history-date="${day.date}" data-person-history-metric="${metric}" role="gridcell" aria-pressed="${selected}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${value}</button>`;
+    }).join("");
+    return `<span class="matrix-row-label ${metric}"><i></i>${metric.toUpperCase()}</span>${cells}`;
+  }).join("");
+  root.innerHTML = header + rows;
+  renderPersonHistoryDayDetail(selectedDay, history.selectedMetric);
+  renderPersonForecast(report.forecast);
+}
+
+async function loadPersonHistory({ login = state.selectedMemberLogin, month = state.personHistory.month, timeZone = state.schedule.timezone, org = state.org } = {}) {
+  if (!login || !org) return;
+  const requestKey = `${org.toLowerCase()}:${login.toLowerCase()}:${month}:${timeZone}`;
+  state.personHistory = { ...state.personHistory, login, month, timeZone, loading: true, error: null };
+  renderPersonHistory();
+  try {
+    const query = new URLSearchParams({ org, login, month, timezone: timeZone });
+    const response = await fetch(`/api/snapshot/person-history?${query}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not load personal backlog history.");
+    const activeKey = `${state.org.toLowerCase()}:${String(state.selectedMemberLogin || "").toLowerCase()}:${state.personHistory.month}:${state.personHistory.timeZone}`;
+    if (activeKey !== requestKey) return;
+    state.personHistory = { ...state.personHistory, data, loading: false, error: null, selectedDate: null };
+  } catch (error) {
+    state.personHistory = { ...state.personHistory, data: null, loading: false, error: error.message };
+  }
+  renderPersonHistory();
+}
+
+function changePersonHistoryMonth(offset) {
+  const [year, month] = state.personHistory.month.split("-").map(Number);
+  const next = new Date(Date.UTC(year, month - 1 + offset, 1));
+  loadPersonHistory({ month: `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}` });
 }
 
 const severityOrder = { new: 0, warn: 1, crit: 2, nuke: 3 };
@@ -1270,6 +1403,13 @@ function dedicatedPageFromLocation() {
   const pages = new Set(["settings", "repository-health", "organization"]);
   const pathPage = window.location.pathname.replace(/^\/+|\/+$/g, "");
   if (pages.has(pathPage)) return pathPage;
+  if (personLoginFromUrl()) {
+    const url = new URL(window.location.href);
+    url.pathname = "/organization";
+    url.hash = "";
+    window.history.replaceState({ page: "organization", person: personLoginFromUrl() }, "", url);
+    return "organization";
+  }
   const legacyHashPage = window.location.hash.replace(/^#/, "");
   if (!pages.has(legacyHashPage)) return null;
   const url = new URL(window.location.href);
@@ -1397,7 +1537,10 @@ async function loadSchedule() {
     state.schedule = schedule;
     renderSchedule();
     if (!byId("settingsPage").hidden) syncScheduleEditor();
-    if (timezoneChanged) loadBacklogCalendar({ timeZone: schedule.timezone });
+    if (timezoneChanged) {
+      loadBacklogCalendar({ timeZone: schedule.timezone });
+      if (state.selectedMemberLogin) loadPersonHistory({ month: monthInTimeZone(schedule.timezone), timeZone: schedule.timezone });
+    }
   } catch (error) {
     console.warn(error.message);
   }
@@ -1432,7 +1575,10 @@ async function saveSchedule() {
     state.schedule = schedule;
     renderSchedule();
     syncScheduleEditor();
-    if (timezoneChanged) loadBacklogCalendar({ timeZone: schedule.timezone });
+    if (timezoneChanged) {
+      loadBacklogCalendar({ timeZone: schedule.timezone });
+      if (state.selectedMemberLogin) loadPersonHistory({ month: monthInTimeZone(schedule.timezone), timeZone: schedule.timezone });
+    }
     toast(`Schedule saved · ${scheduleDayLabels[schedule.day]} at ${schedule.time} · ${schedule.timezone}`);
   } catch (error) {
     byId("scheduleError").textContent = error.message;
@@ -2126,6 +2272,7 @@ async function loadLatestSnapshot({ silent = false, org = state.org, fallbackToL
     localStorage.setItem("backlog-atlas-org", data.org);
     if (changed || initialLoad || wasCacheHydrated) render();
     if (changed || initialLoad || wasCacheHydrated) loadBacklogCalendar({ org: data.org });
+    if ((changed || initialLoad || wasCacheHydrated) && state.selectedMemberLogin) loadPersonHistory({ org: data.org });
     persistReportCache();
     if (!silent) toast(`Loaded collected snapshot · ${data.summary.totalActions} actions`);
     return state.data;
@@ -2476,6 +2623,15 @@ byId("calendarHeatmapDays").addEventListener("click", (event) => {
   state.backlogCalendar.selectedSeverity = day.dataset.calendarSeverity;
   renderBacklogCalendar();
 });
+byId("personHistoryPreviousMonth").addEventListener("click", () => changePersonHistoryMonth(-1));
+byId("personHistoryNextMonth").addEventListener("click", () => changePersonHistoryMonth(1));
+byId("personHistoryHeatmapDays").addEventListener("click", (event) => {
+  const cell = event.target.closest("[data-person-history-date]");
+  if (!cell) return;
+  state.personHistory.selectedDate = cell.dataset.personHistoryDate;
+  state.personHistory.selectedMetric = cell.dataset.personHistoryMetric;
+  renderPersonHistory();
+});
 byId("backlogSort").addEventListener("change", (event) => {
   state.backlogSort = event.target.value;
   renderPeople();
@@ -2594,7 +2750,13 @@ all("[data-close-settings]").forEach((button) => button.addEventListener("click"
 }));
 byId("navSettings").addEventListener("click", () => openSettingsPage());
 byId("navHealth").addEventListener("click", () => openRepositoryHealthPage());
-byId("navOrganization").addEventListener("click", () => openOrganizationPage());
+byId("navOrganization").addEventListener("click", () => {
+  state.selectedMemberLogin = null;
+  state.personHistory = { ...state.personHistory, login: null, data: null, loading: false, error: null, selectedDate: null };
+  updatePersonUrl(null, "replace");
+  renderMembers();
+  openOrganizationPage();
+});
 all("[data-schedule-day]").forEach((button) => button.addEventListener("click", () => {
   updateScheduleEditor(button.dataset.scheduleDay, byId("scheduleTime").value, byId("scheduleTimezone").value);
 }));
@@ -2618,15 +2780,6 @@ byId("saveGmailButton").addEventListener("click", saveGmailConfig);
 byId("disconnectGmailButton").addEventListener("click", disconnectGmail);
 byId("sendGmailSampleButton").addEventListener("click", sendGmailPersonSample);
 byId("sendGmailManagerSampleButton").addEventListener("click", sendGmailManagerSample);
-all("[data-close-settings-page]").forEach((button) => button.addEventListener("click", () => {
-  closeSettingsPage();
-}));
-all("[data-close-health-page]").forEach((button) => button.addEventListener("click", () => {
-  closeRepositoryHealthPage();
-}));
-all("[data-close-organization-page]").forEach((button) => button.addEventListener("click", () => {
-  closeOrganizationPage();
-}));
 byId("methodologyButton").addEventListener("click", openHelp);
 byId("navHelp").addEventListener("click", () => {
   if (!byId("settingsPage").hidden) closeSettingsPage();
@@ -2673,9 +2826,6 @@ byId("membersGrid").addEventListener("click", (event) => {
   if (!button) return;
   selectMember(button.dataset.memberLogin, { historyMode: "push" });
 });
-byId("closeMemberDetail").addEventListener("click", () => {
-  byId("memberDetailDialog").close();
-});
 byId("repositoryRows").addEventListener("click", (event) => {
   const button = event.target.closest("[data-repository-name]");
   if (!button) return;
@@ -2685,16 +2835,11 @@ byId("repositoryDetail").addEventListener("click", (event) => {
   if (!event.target.closest("[data-close-repository]")) return;
   byId("repositoryDetailDialog").close();
 });
-byId("memberDetailDialog").addEventListener("close", () => {
-  state.selectedMemberLogin = null;
-  updatePersonUrl(null);
-  renderMembers();
-});
 byId("repositoryDetailDialog").addEventListener("close", () => {
   state.selectedRepository = null;
   renderRepositories();
 });
-for (const dialogId of ["memberDetailDialog", "repositoryDetailDialog"]) {
+for (const dialogId of ["repositoryDetailDialog"]) {
   const dialog = byId(dialogId);
   dialog.addEventListener("click", (event) => {
     if (event.target !== dialog) return;
@@ -2710,6 +2855,7 @@ window.addEventListener("popstate", () => {
   state.selectedMemberLogin = personLoginFromUrl();
   renderMembers();
   syncDedicatedPageFromLocation();
+  if (state.selectedMemberLogin) loadPersonHistory({ login: state.selectedMemberLogin });
 });
 
 if (!hydrateReportCache()) render();

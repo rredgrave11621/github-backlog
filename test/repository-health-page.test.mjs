@@ -16,7 +16,7 @@ test("test execution and image security share one dedicated Repository Health pa
   assert.doesNotMatch(html, /id="repositoryHealthSection"[^>]*data-nav-section/);
   assert.match(html, /data-health-scroll="ciInventorySection">Test health/);
   assert.match(html, /data-health-scroll="containerSecuritySection">Image security/);
-  assert.match(html, /data-close-health-page/);
+  assert.doesNotMatch(html, /Back to dashboard|data-close-health-page/);
   assert.doesNotMatch(html, /id="navCi"|id="navSecurity"/);
   assert.doesNotMatch(html, /id="ciInventorySection"[^>]*data-nav-section|id="containerSecuritySection"[^>]*data-nav-section/);
   assert.match(script, /function openRepositoryHealthPage/);

@@ -164,7 +164,7 @@ After setup, unauthenticated viewers can read reports and refresh an organizatio
 
 The official Node.js MariaDB connector uses a bounded connection pool. All tables use InnoDB, `utf8mb4`, foreign keys, and UTC timestamps. The initial schema is [db/migrations/001_initial.sql](db/migrations/001_initial.sql).
 
-The complete relationship model, write/read paths, retention rules, lossless compaction procedure, and optional future cold-archive design are documented in [docs/database-design.md](docs/database-design.md).
+The complete relationship model, write/read paths, retention rules, lossless compaction procedure, and optional future cold-archive design are documented in [docs/database-design.md](docs/database-design.md). The personal dashboard's daily history selection, regression equations, confidence rules, and limitations are documented in [docs/person-neglect-forecast.md](docs/person-neglect-forecast.md).
 
 Important configuration:
 
@@ -190,7 +190,9 @@ npm run db:import -- --data-dir data
 
 `db:init` combines both operations. Migrations are ordered, checksum-protected, and serialized with a MariaDB advisory lock. The importer is idempotent; legacy test-health artifacts with incomplete classifications are rejected while their valid backlog half can still be indexed.
 
-Completed cycles are written in one transaction. Exact report payloads are stored as gzip-compressed JSON with a SHA-256 integrity hash. The reader supports both compressed rows and legacy JSON rows during migration, so old history remains accessible throughout an upgrade. `backlog_run_summaries` keeps a small, time-indexed summary for heatmaps and long-range queries without decompressing full reports.
+Completed cycles are written in one transaction. Exact report payloads are stored as gzip-compressed JSON with a SHA-256 integrity hash. The reader supports both compressed rows and legacy JSON rows during migration, so old history remains accessible throughout an upgrade. `backlog_run_summaries` keeps a small, time-indexed organization summary for heatmaps and long-range queries without decompressing full reports. `person_backlog_run_summaries` stores the corresponding score, severity, GHOST, and work-type counts for every visible member on every successful refresh. Migration 019 backfills the older once-per-day normalized checkpoints; subsequent 15-minute collections provide denser personal observations.
+
+Selecting an active member opens a dedicated Organization sub-dashboard rather than a modal. It shows current accountability metrics, issue/PR/review details, and a monthly matrix containing daily neglect score plus NEW, WARN, CRIT, and NUKE action counts. Each day uses that person's latest successful local-time observation. The seven-day trend uses ordinary least squares over at most the latest 14 observed daily scores, requires at least three days, reports the fitted R² as confidence evidence, and is deliberately labeled as a projection. No LLM participates in history selection or forecasting.
 
 Backlog collection can run every 15 minutes, but the normalized `backlog_items` and `accountability_actions` representation is a derived search index rather than the source of truth. One detailed checkpoint is retained per organization per UTC day; every intervening collection remains available as an exact compressed report. This avoids indexing the same open issue or PR roughly 96 times per day without reducing report resolution.
 
@@ -239,6 +241,8 @@ Important endpoints:
 | `GET` | `/api/health` | Process and MariaDB health |
 | `GET` | `/api/policy` | Active public scoring/test policy |
 | `GET` | `/api/snapshot/latest?org=ORG` | Latest backlog plus recalculated metrics and trends |
+| `GET` | `/api/snapshot/calendar?org=ORG&month=YYYY-MM&timezone=TZ` | Organization daily severity history |
+| `GET` | `/api/snapshot/person-history?org=ORG&login=USER&month=YYYY-MM&timezone=TZ` | Daily personal score/severity history and deterministic seven-day trend |
 | `GET` | `/api/test-health/latest?org=ORG` | Latest strict three-way test audit |
 | `GET/POST` | `/api/test-health/audit?org=ORG` | Read audit status or queue an admin-only manual audit |
 | `PUT` | `/api/test-health/audit/schedule?org=ORG` | Save the admin-only daily time/timezone schedule |

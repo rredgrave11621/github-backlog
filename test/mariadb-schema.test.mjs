@@ -27,6 +27,15 @@ test("the follow-up migration normalizes work items separately from accountabili
   assert.match(schema, /UNIQUE KEY uq_backlog_items_run_item/);
 });
 
+test("person history migration stores compact per-refresh score and severity summaries", async () => {
+  const path = fileURLToPath(new URL("../db/migrations/019_person_backlog_history.sql", import.meta.url));
+  const schema = await readFile(path, "utf8");
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS person_backlog_run_summaries/);
+  assert.match(schema, /ix_person_backlog_history \(person_id, generated_at, run_id\)/);
+  assert.match(schema, /neglect_score INT UNSIGNED/);
+  assert.match(schema, /INSERT IGNORE INTO person_backlog_run_summaries/);
+});
+
 test("bot activity migration adds sortable normalized counters without storing comment bodies", async () => {
   const path = fileURLToPath(new URL("../db/migrations/003_bot_activity.sql", import.meta.url));
   const schema = await readFile(path, "utf8");

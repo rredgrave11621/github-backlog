@@ -12,7 +12,7 @@ test("delivery settings use a dedicated bookmarkable page instead of a modal", a
   assert.match(html, /<section id="settingsPage" class="settings-page"[^>]*hidden>/);
   assert.doesNotMatch(html, /<dialog id="settingsPage"/);
   assert.doesNotMatch(html, /scheduleCard|navSchedule|scheduleDialog/);
-  assert.match(html, /Back to dashboard/);
+  assert.doesNotMatch(html, /Back to dashboard|data-close-settings-page/);
   assert.match(script, /updatePageUrl\("settings", true\)/);
   assert.match(script, /byId\("settingsPage"\)\.hidden = false/);
   assert.doesNotMatch(script, /byId\("settingsPage"\)\.showModal/);

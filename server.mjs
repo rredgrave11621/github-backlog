@@ -15,6 +15,7 @@ import { getAdminSession, loginAdmin, logoutAdmin, setupAdmin } from "./lib/admi
 import { summarizePeople } from "./lib/summaries.mjs";
 import { loadLatestSnapshot, loadSnapshotHistory } from "./lib/snapshot-store.mjs";
 import { buildMonthlyBacklogCalendar, calendarQueryWindow, validateCalendarRequest } from "./lib/backlog-calendar.mjs";
+import { buildMonthlyPersonHistory, personHistoryQueryWindow } from "./lib/person-history.mjs";
 import { publicPolicy } from "./lib/policy.mjs";
 import { loadLatestTestHealth } from "./lib/repo-test-health-store.mjs";
 import {
@@ -63,6 +64,7 @@ import {
 } from "./lib/gmail.mjs";
 import {
   loadBacklogSummaryHistoryFromMariaDb,
+  loadPersonBacklogHistoryFromMariaDb,
   listOrganizationsFromMariaDb,
   loadDeliveryScheduleFromMariaDb,
   saveDeliveryScheduleToMariaDb
@@ -517,6 +519,54 @@ const server = createServer(async (request, response) => {
     } catch (error) {
       return json(response, 400, {
         error: error instanceof Error ? error.message : "Unable to build the backlog calendar."
+      });
+    }
+  }
+
+  if (url.pathname === "/api/snapshot/person-history") {
+    try {
+      const org = url.searchParams.get("org")?.trim() || "";
+      const login = url.searchParams.get("login")?.trim() || "";
+      if (!org) throw new Error("An organization is required.");
+      if (!/^[A-Za-z0-9-]{1,39}$/.test(login)) throw new Error("A valid GitHub login is required.");
+      const requestOptions = validateCalendarRequest({
+        month: url.searchParams.get("month")?.trim(),
+        timeZone: url.searchParams.get("timezone")?.trim() || "UTC"
+      });
+      const window = personHistoryQueryWindow(requestOptions.month);
+      let observations = await loadPersonBacklogHistoryFromMariaDb({ org, login, ...window });
+      if (!observations.length) {
+        const snapshots = await loadSnapshotHistory({ org, limit: 2_000, dataDirectory });
+        observations = snapshots.flatMap((snapshot) => {
+          const generatedAt = Date.parse(snapshot.generatedAt);
+          if (generatedAt < window.since.getTime() || generatedAt >= window.until.getTime()) return [];
+          const person = (snapshot.people || []).find((entry) => String(entry.login || entry.id).toLowerCase() === login.toLowerCase());
+          const member = (snapshot.members || []).find((entry) => String(entry.login || entry.id).toLowerCase() === login.toLowerCase());
+          if (!person && !member) return [];
+          const items = person?.items || [];
+          const count = (predicate) => items.filter(predicate).length;
+          return [{
+            generatedAt: snapshot.generatedAt,
+            summary: {
+              neglectScore: Number(person?.neglectScore || 0),
+              totalActions: items.length,
+              newActions: count((item) => item.level === "new"),
+              warnActions: count((item) => item.level === "warn"),
+              criticalActions: count((item) => item.level === "crit"),
+              nukeActions: count((item) => item.level === "nuke"),
+              ghostActions: count((item) => item.ghost)
+            }
+          }];
+        });
+      }
+      return json(response, 200, {
+        org,
+        login,
+        ...buildMonthlyPersonHistory(observations, requestOptions)
+      });
+    } catch (error) {
+      return json(response, 400, {
+        error: error instanceof Error ? error.message : "Unable to build the personal backlog history."
       });
     }
   }
