@@ -20,6 +20,7 @@
 
         <nav class="primary-nav" aria-label="Primary navigation">
           <button class="nav-item" id="navNeglect" data-nav-scroll="neglectOverview"><span>⌁</span> Neglect report</button>
+          <button class="nav-item" id="navMembers"><span>◎</span> Members</button>
           <button class="nav-item" id="navOrganization"><span>▦</span> Organization</button>
           <button class="nav-item" id="navHealth"><span>◈</span> Repository health</button>
           <button class="nav-item" id="navSettings"><span>⚙</span> Settings</button>
@@ -80,6 +81,14 @@
               <div class="metric-label"><span>Org neglect score</span><i>Σ</i></div>
               <strong id="neglectScore">0</strong>
               <p><b id="scoreDelta">—</b> <span id="scoreDeltaLabel">loading collected data</span></p>
+              <div class="org-score-forecast" id="orgScoreForecast" data-direction="unknown">
+                <span class="org-forecast-label">Projected in 7 days</span>
+                <strong id="orgForecastScore">—</strong>
+                <div class="org-forecast-meta">
+                  <span id="orgForecastChange">Collecting daily history</span>
+                  <small id="orgForecastConfidence">Forecast unavailable</small>
+                </div>
+              </div>
               <div class="score-bars"><i></i><i></i><i></i><i></i><i></i><i></i></div>
             </article>
             <article class="metric-card">
@@ -123,15 +132,9 @@
             <div id="organizationDirectory">
             <div class="workspace-page-head">
               <div>
-                <p class="kicker"><span></span> Organization</p>
-                <h1 id="organizationHeading">People and repositories</h1>
-                <p>One directory for active GitHub members, repository ownership, backlog totals, test health, and image risk.</p>
-              </div>
-              <div class="workspace-page-actions">
-                <div class="workspace-page-jumps" role="group" aria-label="Organization sections">
-                  <button type="button" data-organization-scroll="membersSection">People</button>
-                  <button type="button" data-organization-scroll="repositoriesSection">Repositories</button>
-                </div>
+                <p class="kicker"><span></span> <span id="organizationPageKicker">Organization</span></p>
+                <h1 id="organizationHeading">Repository inventory</h1>
+                <p id="organizationPageDescription">Repository ownership, backlog totals, test health, and image risk in one organization view.</p>
               </div>
             </div>
 
@@ -143,7 +146,7 @@
               </div>
               <span class="member-inventory-status" id="memberInventoryStatus">Waiting for a collected member inventory</span>
             </div>
-            <div class="members-grid" id="membersGrid" hidden></div>
+            <div class="member-team-directory" id="membersGrid" hidden></div>
             <div class="test-health-empty" id="membersEmpty">
               <strong>No member inventory in this snapshot yet.</strong>
               <span>Refresh the backlog once to collect members visible to the GitHub token.</span>
@@ -193,7 +196,10 @@
                   <div class="member-detail-person" id="memberDetailPerson"></div>
                   <p class="member-detail-summary" id="memberDetailSummary"></p>
                 </div>
-                <span class="person-dashboard-updated" id="personDashboardUpdated">Waiting for history</span>
+                <div class="person-dashboard-actions">
+                  <button type="button" class="person-dashboard-back" id="personDashboardBack"><span aria-hidden="true">←</span> Back to members</button>
+                  <span class="person-dashboard-updated" id="personDashboardUpdated">Waiting for history</span>
+                </div>
               </div>
               <h1 id="memberDashboardHeading" class="sr-only">Personal backlog dashboard</h1>
 
@@ -212,11 +218,27 @@
                     <h2 id="personHistoryHeading">Score and severity heat map</h2>
                     <p class="heatmap-description" id="personHistoryStatus">Loading personal observations…</p>
                   </div>
-                  <div class="calendar-month-control" role="group" aria-label="Choose personal history month">
-                    <button type="button" id="personHistoryPreviousMonth" aria-label="Previous month">←</button>
-                    <strong id="personHistoryMonthLabel">—</strong>
-                    <button type="button" id="personHistoryNextMonth" aria-label="Next month">→</button>
+                  <div class="calendar-toolbar-actions">
+                    <div class="segmented-control calendar-view-switch" role="group" aria-label="Choose personal history period">
+                      <button type="button" class="active" data-person-history-view="monthly">Monthly</button>
+                      <button type="button" data-person-history-view="quarterly">Quarterly</button>
+                      <button type="button" data-person-history-view="yearly">Yearly</button>
+                    </div>
+                    <div class="calendar-month-control" role="group" aria-label="Navigate personal history periods">
+                      <button type="button" id="personHistoryPreviousMonth" aria-label="Previous period">←</button>
+                      <strong id="personHistoryMonthLabel">—</strong>
+                      <button type="button" id="personHistoryNextMonth" aria-label="Next period">→</button>
+                    </div>
                   </div>
+                </div>
+                <div class="person-history-loading" id="personHistoryLoading" role="status" aria-live="polite" hidden>
+                  <span class="loading-spinner" aria-hidden="true"></span>
+                  <div>
+                    <strong id="personHistoryLoadingTitle">Loading personal history</strong>
+                    <span>Reading daily observations and calculating the 7-day projection…</span>
+                  </div>
+                  <span class="loading-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <span class="loading-track" aria-hidden="true"><i></i></span>
                 </div>
                 <div class="person-forecast-card" id="personForecastCard" data-direction="unknown">
                   <div><span>DETERMINISTIC TREND</span><strong id="personForecastTitle">Waiting for enough history</strong></div>
@@ -230,8 +252,8 @@
               </section>
 
               <section class="report-panel person-actions-panel" aria-labelledby="personActionsHeading">
-                <div class="report-toolbar"><div><p class="kicker"><span></span> Current deterministic snapshot</p><h2 id="personActionsHeading">Open accountability actions</h2></div></div>
-                <div class="member-detail-buckets" id="memberDetailBuckets"></div>
+                <div class="report-toolbar"><div><p class="kicker"><span></span> Current deterministic snapshot</p><h2 id="personActionsHeading">Pending work by urgency</h2><p class="heatmap-description">Every action keeps its issue, pull request, or review responsibility while being grouped by its current severity.</p></div></div>
+                <div class="member-urgency-groups" id="memberUrgencyGroups"></div>
               </section>
             </section>
           </section>
@@ -243,10 +265,17 @@
                 <h2 id="neglectHeatmapHeading">Monthly severity heat map</h2>
                 <p class="heatmap-description" id="calendarHeatmapStatus">Loading daily observations…</p>
               </div>
-              <div class="calendar-month-control" role="group" aria-label="Choose heat map month">
-                <button type="button" id="calendarPreviousMonth" aria-label="Previous month">←</button>
-                <strong id="calendarMonthLabel">—</strong>
-                <button type="button" id="calendarNextMonth" aria-label="Next month">→</button>
+              <div class="calendar-toolbar-actions">
+                <div class="segmented-control calendar-view-switch" role="group" aria-label="Choose heat map period">
+                  <button type="button" class="active" data-calendar-view="monthly">Monthly</button>
+                  <button type="button" data-calendar-view="quarterly">Quarterly</button>
+                  <button type="button" data-calendar-view="yearly">Yearly</button>
+                </div>
+                <div class="calendar-month-control" role="group" aria-label="Navigate heat map periods">
+                  <button type="button" id="calendarPreviousMonth" aria-label="Previous period">←</button>
+                  <strong id="calendarMonthLabel">—</strong>
+                  <button type="button" id="calendarNextMonth" aria-label="Next period">→</button>
+                </div>
               </div>
             </div>
             <div class="calendar-heatmap" id="calendarHeatmap" aria-label="Daily backlog severity matrix">
@@ -254,7 +283,7 @@
             </div>
             <div class="calendar-day-detail" id="calendarDayDetail" aria-live="polite" hidden></div>
             <div class="heatmap-legend" aria-label="Heat map legend">
-              <span>Fewer actions</span><i class="heatmap-gradient" aria-hidden="true"></i><span>More actions</span>
+              <span id="calendarLegendLow">Fewer actions</span><i class="heatmap-gradient" aria-hidden="true"></i><span id="calendarLegendHigh">More actions</span>
               <span class="heatmap-missing-key"><i></i>No snapshot</span>
             </div>
           </section>
@@ -314,7 +343,7 @@
                 <div class="segmented-control test-health-filter" role="group" aria-label="Filter repository test execution audit">
                   <button class="active" data-ci-filter="all">All</button>
                   <button data-ci-filter="runs-in-CI">Runs in CI</button>
-                  <button data-ci-filter="present-but-not-running">Tests not running</button>
+                  <button data-ci-filter="present-but-not-running">Tests not integrated</button>
                   <button data-ci-filter="no-tests">No tests</button>
                 </div>
               </div>
@@ -339,7 +368,7 @@
             <div class="test-health-metrics ci-inventory-metrics" id="ciInventoryMetrics" hidden>
               <div><small>Repositories</small><strong id="testRepoCount">0</strong></div>
               <div><small>Runs in CI</small><strong id="ciRunsInCiCount">0</strong></div>
-              <div><small>Tests not running</small><strong id="ciTestsNotRunningCount">0</strong></div>
+              <div><small>Tests not integrated</small><strong id="ciTestsNotRunningCount">0</strong></div>
               <div><small>No tests</small><strong id="ciNoTestsCount">0</strong></div>
               <div><small>Execution coverage</small><strong id="ciCoveragePercent">0%</strong></div>
             </div>
@@ -522,8 +551,8 @@
           <p class="form-error" id="gmailError"></p>
         </section>
         <section class="chat-recipients-card">
-          <div class="chat-recipient-head"><div><span>MEMBER ROLES &amp; DELIVERY IDENTITIES</span><strong>GitHub member → role, work email, and Google Chat identity</strong></div><small id="chatRecipientCount">No roles saved</small></div>
-          <p>Assign each member as Developer or Manager, then optionally map a work email, Google Chat user ID, or both. Roles are administrator-assigned: Developer gets one personal weekly email; Manager gets the ranking plus a personal weekly email.</p>
+          <div class="chat-recipient-head"><div><span>MEMBER TEAMS, ROLES &amp; DELIVERY IDENTITIES</span><strong>GitHub member → primary team, role, work email, and Google Chat identity</strong></div><small id="chatRecipientCount">No roles saved</small></div>
+          <p>GitHub supplies every visible team membership automatically. Optionally choose one primary display team for members who belong to several teams, then assign Developer or Manager and delivery identities. Clearing the primary team returns to automatic grouping; members without visible team evidence stay in Unassigned.</p>
           <label class="chat-recipient-search" for="chatRecipientSearch"><span>Search members</span><span class="chat-recipient-search-field"><span aria-hidden="true">⌕</span><input id="chatRecipientSearch" type="search" placeholder="Name or GitHub login" autocomplete="off" autocapitalize="none" spellcheck="false"></span></label>
           <div class="chat-recipient-list" id="chatRecipientList"><span class="chat-recipient-empty">Sign in as an administrator and load a current member snapshot.</span></div>
           <button type="button" class="secondary save-recipient-button" id="saveChatRecipientsButton">Save roles &amp; identities</button>

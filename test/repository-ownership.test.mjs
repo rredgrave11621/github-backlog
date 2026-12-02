@@ -34,6 +34,8 @@ test("ownership collection joins reverse team mappings and preserves per-reposit
       { full_name: "example/api", permissions: { maintain: true, push: true, pull: true } },
       { full_name: "example/ops", permissions: { push: true, pull: true } }
     ];
+    if (endpoint === "orgs/example/teams/platform/members") return [{ login: "alice" }, { login: "carol" }];
+    if (endpoint === "orgs/example/teams/sre/members") return [{ login: "alice" }, { login: "dana" }];
     if (endpoint === "repos/example/api/collaborators") return [{ login: "alice", role_name: "admin" }];
     if (endpoint === "repos/example/web/collaborators") return [];
     if (endpoint === "repos/example/ops/collaborators") throw new Error("gh: Not Found (HTTP 404)");
@@ -49,6 +51,11 @@ test("ownership collection joins reverse team mappings and preserves per-reposit
   assert.equal(byName.get("example/web").ownership.teams.status, "none");
   assert.equal(byName.get("example/ops").ownership.admin.status, "unavailable");
   assert.equal(byName.get("example/ops").ownership.admin.failure.code, "not-visible");
+  assert.deepEqual(result.memberTeams.get("alice").map((team) => team.slug), ["platform", "sre"]);
+  assert.deepEqual(result.memberTeams.get("carol").map((team) => team.slug), ["platform"]);
+  assert.equal(result.teamDirectory.evidenceComplete, true);
+  assert.deepEqual(result.teamDirectory.catalog.map((team) => team.slug), ["platform", "sre"]);
+  assert.equal(result.collection.memberTeamLinks, 4);
   assert.deepEqual(result.summary, {
     repositories: 3,
     adminSingle: 1,
@@ -76,4 +83,6 @@ test("a failed team inventory marks absence as unavailable instead of no team", 
   assert.equal(result.repositories[0].ownership.teams.status, "unavailable");
   assert.equal(result.repositories[0].ownership.teams.evidenceComplete, false);
   assert.equal(result.summary.teamsUnavailable, 1);
+  assert.equal(result.teamDirectory.evidenceComplete, false);
+  assert.equal(result.collection.memberTeamEvidenceComplete, false);
 });

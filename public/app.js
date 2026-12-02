@@ -19,7 +19,7 @@ function personLoginFromUrl() {
 function updatePersonUrl(login, mode = "replace") {
   const url = new URL(window.location.href);
   if (login) {
-    url.pathname = "/organization";
+    url.pathname = "/members";
     url.searchParams.set("person", login);
   }
   else url.searchParams.delete("person");
@@ -79,12 +79,14 @@ const state = {
   containerScan: {
     schedule: { enabled: true, cooldownHours: 12, updatedAt: null },
     request: null,
+    latestResult: null,
     loaded: false
   },
   selectedMemberLogin: personLoginFromUrl(),
   personHistory: {
     login: null,
     month: monthInTimeZone("Asia/Ho_Chi_Minh"),
+    view: "monthly",
     timeZone: "Asia/Ho_Chi_Minh",
     data: null,
     loading: false,
@@ -94,6 +96,7 @@ const state = {
   },
   backlogCalendar: {
     month: monthInTimeZone("Asia/Ho_Chi_Minh"),
+    view: "monthly",
     timeZone: "Asia/Ho_Chi_Minh",
     data: null,
     loading: true,
@@ -101,6 +104,7 @@ const state = {
     selectedDate: null,
     selectedSeverity: null
   },
+  teamForecasts: { data: null, loading: false, error: null },
   loading: {
     active: true,
     title: "Loading collected report",
@@ -307,8 +311,15 @@ function escalationEvidence(item) {
   return "maximum severity reached";
 }
 
-function workItem(item) {
+const workKindLabels = {
+  issue: "ISSUE",
+  pull_request: "PR",
+  review: "REVIEW"
+};
+
+function workItem(item, { showKind = false } = {}) {
   const flags = [
+    showKind ? `<span class="flag work-kind">${workKindLabels[item.kind] || "ACTION"}</span>` : "",
     severityBadge(item.level),
     item.ghost ? `<span class="flag ghost">GHOST</span>` : "",
     botTouches(item) ? `<span class="flag bot">BOT ×${botTouches(item)}</span>` : "",
@@ -340,6 +351,32 @@ const bucketInfo = {
   pull_request: "Authored PRs",
   review: "Review requests"
 };
+
+const memberUrgencyGroups = [
+  { level: "nuke", title: "Completely forgotten", age: "90+ days", description: "Highest urgency", defaultOpen: true },
+  { level: "crit", title: "Stale", age: "30–89 days or policy-raised", description: "Priority attention", defaultOpen: true },
+  { level: "warn", title: "Needs attention", age: "7–29 days", description: "Approaching stale", defaultOpen: false },
+  { level: "new", title: "New", age: "0–6 days", description: "Grace period", defaultOpen: false }
+];
+
+function memberUrgencyMarkup(items) {
+  return memberUrgencyGroups.map((group) => {
+    const matching = items
+      .filter((item) => item.level === group.level)
+      .sort((left, right) => right.score - left.score || right.age - left.age || String(left.repository).localeCompare(String(right.repository)) || left.number - right.number);
+    const points = matching.reduce((sum, item) => sum + Number(item.score || 0), 0);
+    const open = group.defaultOpen && matching.length;
+    return `<details class="member-urgency-group ${group.level}" data-urgency-level="${group.level}" ${open ? "open" : ""}>
+      <summary>
+        <span class="member-urgency-title"><i aria-hidden="true"></i><span><strong>${group.title}</strong><small>${group.age} · ${group.description}</small></span></span>
+        <span class="member-urgency-metrics"><b>${matching.length}</b><small>action${matching.length === 1 ? "" : "s"}</small><b>${points.toLocaleString()}</b><small>points</small><i aria-hidden="true">⌄</i></span>
+      </summary>
+      ${matching.length
+        ? `<div class="member-urgency-items">${matching.map((item) => workItem(item, { showKind: true })).join("")}</div>`
+        : `<div class="member-urgency-empty">No ${group.title.toLowerCase()} actions.</div>`}
+    </details>`;
+  }).join("");
+}
 
 function bucket(person, kind) {
   const items = person.items.filter((item) => item.kind === kind);
@@ -388,7 +425,7 @@ function testSuiteLabel(repo) {
 function classificationLabel(value) {
   return {
     "runs-in-CI": "RUNS IN CI",
-    "present-but-not-running": "TESTS NOT RUNNING",
+    "present-but-not-running": "TESTS NOT INTEGRATED",
     "no-tests": "NO TESTS"
   }[value] || value;
 }
@@ -644,7 +681,38 @@ function applyContainerScanAccess() {
   }
 }
 
+function memberTeamClassification(member) {
+  if (member?.teamClassification?.primary) return member.teamClassification;
+  const memberships = [...(member?.teams || [])]
+    .filter((team) => team?.slug)
+    .sort((left, right) => String(left.name || left.slug).localeCompare(String(right.name || right.slug)));
+  return {
+    primary: memberships[0] || { slug: "unassigned", name: "Unassigned" },
+    source: memberships.length ? "github" : "unassigned",
+    overrideSlug: null,
+    memberships
+  };
+}
+
+const severityLevels = ["new", "warn", "crit", "nuke"];
+
+function actionSeverityCounts(items = []) {
+  const counts = Object.fromEntries(severityLevels.map((level) => [level, 0]));
+  for (const item of items) {
+    if (Object.hasOwn(counts, item.level)) counts[item.level] += 1;
+  }
+  return counts;
+}
+
+function severityBreakdownMarkup(counts, className, subject) {
+  const readable = severityLevels.map((level) => `${level.toUpperCase()} ${counts[level] || 0}`).join(", ");
+  return `<span class="severity-counts ${className}" aria-label="${escapeHtml(`${subject}: ${readable}`)}">${severityLevels.map((level) => `<span class="severity-count ${level}"><i aria-hidden="true"></i><b>${level.toUpperCase()}</b><span>${counts[level] || 0}</span></span>`).join("")}</span>`;
+}
+
 function renderMembers() {
+  const renderedGroups = [...byId("membersGrid").querySelectorAll(".member-team-group")];
+  const expandedTeams = new Set(renderedGroups.filter((group) => group.open).map((group) => group.dataset.teamSlug));
+  const preserveExpandedState = renderedGroups.length > 0;
   const inventory = state.data.membership;
   const allMembers = state.data.members || [];
   const activeMembers = allMembers.filter((member) => member.activity?.status !== "inactive");
@@ -656,6 +724,52 @@ function renderMembers() {
       .map((person) => [person.login.toLowerCase(), person])
   );
   const withBacklog = activeMembers.filter((member) => (backlogByLogin.get(member.login.toLowerCase())?.items.length || 0) > 0).length;
+  const teamGroups = new Map();
+  const ensureTeamGroup = (team) => {
+    const key = team.slug || "unassigned";
+    if (!teamGroups.has(key)) teamGroups.set(key, {
+      team,
+      members: [],
+      score: 0,
+      actions: 0,
+      associatedScore: 0,
+      primaryCount: 0,
+      secondaryCount: 0,
+      severityCounts: actionSeverityCounts()
+    });
+    return teamGroups.get(key);
+  };
+  for (const member of members) {
+    const classification = memberTeamClassification(member);
+    const backlog = backlogByLogin.get(member.login.toLowerCase());
+    const score = Number(backlog?.neglectScore || 0);
+    const actions = Number(backlog?.items?.length || 0);
+    const associations = [...new Map([classification.primary, ...(classification.memberships || [])]
+      .filter((team) => team?.slug)
+      .map((team) => [team.slug, team])).values()];
+    for (const team of associations) {
+      const group = ensureTeamGroup(team);
+      const relationship = team.slug === classification.primary.slug ? "primary" : "secondary";
+      group.members.push({ member, relationship });
+      group.associatedScore += score;
+      if (relationship === "primary") {
+        group.primaryCount += 1;
+        group.score += score;
+        group.actions += actions;
+        for (const item of backlog?.items || []) {
+          if (Object.hasOwn(group.severityCounts, item.level)) group.severityCounts[item.level] += 1;
+        }
+      } else {
+        group.secondaryCount += 1;
+      }
+    }
+  }
+  const groups = [...teamGroups.values()].sort((left, right) => {
+    if (left.team.slug === "unassigned") return 1;
+    if (right.team.slug === "unassigned") return -1;
+    return right.score - left.score || right.associatedScore - left.associatedScore
+      || String(left.team.name || left.team.slug).localeCompare(String(right.team.name || right.team.slug));
+  });
 
   byId("membersGrid").hidden = members.length === 0;
   byId("membersEmpty").hidden = members.length !== 0;
@@ -666,11 +780,12 @@ function renderMembers() {
     byId("memberInventoryStatus").textContent = "Not included in this older snapshot";
   } else if (inventory.available) {
     byId("memberInventoryStatus").textContent = inventory.activity
-      ? `${activeMembers.length} shown · ${inactiveHidden} inactive hidden · ${withBacklog} with open actions`
+      ? `${activeMembers.length} shown · ${groups.length} team group${groups.length === 1 ? "" : "s"} · ${inactiveHidden} inactive hidden · ${withBacklog} with open actions`
       : `${allMembers.length} token-visible members · ${withBacklog} with open actions`;
-    byId("memberInventoryStatus").title = inventory.activity
+    const activityTitle = inventory.activity
       ? `Inactive means no observed ${state.data.org} commits, issues, pull requests, reviews, or collected human comments during the last ${inventory.activity.windowDays || 365} days. Unknown activity remains visible.`
       : inventory?.warning || "";
+    byId("memberInventoryStatus").title = [activityTitle, inventory.teams?.warning].filter(Boolean).join(" ");
   } else {
     byId("memberInventoryStatus").textContent = "Member inventory unavailable";
   }
@@ -687,18 +802,72 @@ function renderMembers() {
       : inventory?.warning || "Refresh the backlog once to collect members visible to the GitHub token.";
   }
 
-  byId("membersGrid").innerHTML = members.map((member) => {
-    const backlog = backlogByLogin.get(member.login.toLowerCase());
-    const actions = backlog?.items.length || 0;
-    const newActions = backlog?.items.filter((item) => item.level === "new").length || 0;
-    const score = backlog?.neglectScore || 0;
-    const selected = state.selectedMemberLogin?.toLowerCase() === member.login.toLowerCase();
-    const activityTitle = member.activity?.lastActivityAt ? `Last observed org activity ${relativeTime(member.activity.lastActivityAt)}` : member.activity?.status === "unknown" ? "Activity unavailable; member kept visible" : "No recent activity date available";
-    return `<button type="button" class="member-card ${actions ? "has-backlog" : "clear"} ${selected ? "selected" : ""}" data-member-login="${escapeHtml(member.login)}" aria-expanded="${selected}" title="${escapeHtml(activityTitle)}">
-      <img class="avatar" src="${escapeHtml(member.avatarUrl)}" alt="" loading="lazy">
-      <span class="member-identity"><strong>@${escapeHtml(member.login)}</strong><small>${actions ? `${actions} open action${actions === 1 ? "" : "s"}${newActions ? ` · ${newActions} NEW` : ""}` : "No open actions"}</small></span>
-      <span class="member-score"><b>${score}</b><small>points</small></span>
-    </button>`;
+  const forecasts = new Map((state.teamForecasts.data?.teams || []).map((team) => [team.slug, team]));
+  byId("membersGrid").innerHTML = groups.map(({ team, members: groupMembers, score, actions, associatedScore, primaryCount, secondaryCount, severityCounts }, groupIndex) => {
+    const orderedMembers = [...groupMembers].sort((left, right) => {
+      if (left.relationship !== right.relationship) return left.relationship === "primary" ? -1 : 1;
+      const leftScore = backlogByLogin.get(left.member.login.toLowerCase())?.neglectScore || 0;
+      const rightScore = backlogByLogin.get(right.member.login.toLowerCase())?.neglectScore || 0;
+      return rightScore - leftScore || left.member.login.localeCompare(right.member.login);
+    });
+    const renderMemberCard = ({ member, relationship }) => {
+      const backlog = backlogByLogin.get(member.login.toLowerCase());
+      const memberActions = backlog?.items.length || 0;
+      const newActions = backlog?.items.filter((item) => item.level === "new").length || 0;
+      const memberSeverityCounts = actionSeverityCounts(backlog?.items || []);
+      const memberScore = backlog?.neglectScore || 0;
+      const selected = state.selectedMemberLogin?.toLowerCase() === member.login.toLowerCase();
+      const activityTitle = member.activity?.lastActivityAt ? `Last observed org activity ${relativeTime(member.activity.lastActivityAt)}` : member.activity?.status === "unknown" ? "Activity unavailable; member kept visible" : "No recent activity date available";
+      const classification = memberTeamClassification(member);
+      const memberships = [...new Map([classification.primary, ...(classification.memberships || [])]
+        .filter((membership) => membership?.slug && membership.slug !== "unassigned")
+        .map((membership) => [membership.slug, membership])).values()];
+      const teamChips = memberships.length
+        ? memberships.map((membership) => `<span class="member-team-chip ${membership.slug === classification.primary.slug ? "primary" : ""}">${escapeHtml(membership.name || membership.slug)}</span>`).join("")
+        : `<span class="member-team-chip unassigned">Unassigned</span>`;
+      return `<button type="button" class="member-card ${memberActions ? "has-backlog" : "clear"} relationship-${relationship} ${selected ? "selected" : ""}" data-member-login="${escapeHtml(member.login)}" aria-expanded="${selected}" title="${escapeHtml(activityTitle)}">
+        <img class="avatar" src="${escapeHtml(member.avatarUrl)}" alt="" loading="lazy">
+        <span class="member-identity"><strong>@${escapeHtml(member.login)}</strong><small>${memberActions ? `${memberActions} open action${memberActions === 1 ? "" : "s"}${newActions ? ` · ${newActions} NEW` : ""}` : "No open actions"}</small></span>
+        <span class="member-score"><b>${memberScore}</b><small>points</small></span>
+        ${severityBreakdownMarkup(memberSeverityCounts, "member-severity-breakdown", `${member.login} pending actions`)}
+        <span class="member-team-chips"><span class="member-team-role is-${relationship}">${relationship}</span>${teamChips}</span>
+      </button>`;
+    };
+    const primaryMembers = orderedMembers.filter((entry) => entry.relationship === "primary");
+    const secondaryMembers = orderedMembers.filter((entry) => entry.relationship === "secondary");
+    const rosterSections = [
+      primaryMembers.length ? `<section class="team-roster-section roster-primary"><header><strong>Primary members</strong><span>${primaryMembers.length}</span></header><div class="members-grid">${primaryMembers.map(renderMemberCard).join("")}</div></section>` : "",
+      secondaryMembers.length ? `<section class="team-roster-section roster-secondary"><header><strong>Secondary members</strong><span>${secondaryMembers.length}</span></header><div class="members-grid">${secondaryMembers.map(renderMemberCard).join("")}</div></section>` : ""
+    ].join("");
+    const forecast = forecasts.get(team.slug);
+    let forecastMarkup = `<span class="team-trend unavailable"><b>—</b><small>${state.teamForecasts.loading ? "Calculating trend…" : state.teamForecasts.error ? "Trend unavailable" : "Waiting for history"}</small></span>`;
+    if (forecast?.forecast?.available) {
+      const trend = forecast.forecast;
+      const sign = trend.change > 0 ? "+" : "";
+      const arrow = trend.direction === "increase" ? "↑" : trend.direction === "decrease" ? "↓" : "→";
+      forecastMarkup = `<span class="team-trend ${trend.direction}" title="${escapeHtml(`${trend.method}; ${trend.sampleDays} daily points; R² ${trend.rSquared}`)}"><b>${arrow} ${trend.projectedScore.toLocaleString()}</b><small>7d · ${sign}${trend.change.toLocaleString()} · ${trend.confidence}</small></span>`;
+    } else if (forecast) {
+      forecastMarkup = `<span class="team-trend unavailable"><b>—</b><small>${forecast.observedDays}d observed · need 3</small></span>`;
+    } else if (primaryCount === 0) {
+      forecastMarkup = `<span class="team-trend unavailable"><b>—</b><small>Secondary association only</small></span>`;
+    }
+    const evidenceLabel = team.slug === "unassigned"
+      ? "No visible GitHub team or primary-team override"
+      : `${primaryCount} primary · ${secondaryCount} secondary · ${actions} primary action${actions === 1 ? "" : "s"} · ${associatedScore.toLocaleString()} linked points`;
+    const teamSeverityMarkup = severityBreakdownMarkup(severityCounts, "team-severity-breakdown", `${team.name || team.slug} primary roster`);
+    const open = preserveExpandedState ? expandedTeams.has(team.slug) : groupIndex === 0;
+    return `<details class="member-team-group" data-team-slug="${escapeHtml(team.slug)}" ${open ? "open" : ""}>
+      <summary>
+        <span class="team-group-title"><strong>${escapeHtml(team.name || team.slug)}</strong><small>${evidenceLabel}</small>${teamSeverityMarkup}</span>
+        <span class="team-group-metrics">
+          <span class="team-neglect-total"><b>${score.toLocaleString()}</b><small>primary points</small></span>
+          ${forecastMarkup}
+          <span class="team-member-count"><b>${orderedMembers.length}</b><small>linked members</small></span>
+          <i aria-hidden="true">⌄</i>
+        </span>
+      </summary>
+      <div class="team-rosters">${rosterSections}</div>
+    </details>`;
   }).join("");
   renderMemberDetail();
 }
@@ -735,13 +904,7 @@ function renderMemberDetail() {
   byId("memberDetailActions").textContent = items.length;
   byId("memberDetailOldest").textContent = oldest === null ? "—" : `${oldest}d`;
   byId("memberDetailGhosts").textContent = ghosts;
-  byId("memberDetailBuckets").innerHTML = ["issue", "pull_request", "review"].map((kind) => {
-    const matching = items.filter((item) => item.kind === kind);
-    return `<section class="member-detail-bucket">
-      <strong>${bucketInfo[kind]} · ${matching.length}</strong>
-      ${matching.length ? matching.map(workItem).join("") : `<div class="member-detail-empty">No tracked actions in this bucket.</div>`}
-    </section>`;
-  }).join("");
+  byId("memberUrgencyGroups").innerHTML = memberUrgencyMarkup(items);
   byId("organizationDirectory").hidden = true;
   byId("personDashboard").hidden = false;
   byId("organizationPage").setAttribute("aria-labelledby", "memberDashboardHeading");
@@ -755,6 +918,7 @@ function selectMember(login, { historyMode = "replace" } = {}) {
     ...state.personHistory,
     login: state.selectedMemberLogin,
     month: monthInTimeZone(state.schedule.timezone),
+    view: "monthly",
     timeZone: state.schedule.timezone,
     data: null,
     loading: Boolean(state.selectedMemberLogin),
@@ -763,27 +927,42 @@ function selectMember(login, { historyMode = "replace" } = {}) {
     selectedMetric: "score"
   };
   updatePersonUrl(state.selectedMemberLogin, historyMode);
-  if (byId("organizationPage").hidden) openOrganizationPage({ updateHistory: false });
+  if (byId("organizationPage").hidden || byId("organizationPage").dataset.directoryMode !== "members") {
+    openMembersPage({ updateHistory: false });
+  }
   renderMembers();
   if (state.selectedMemberLogin) loadPersonHistory();
 }
 
 const personHistoryMetrics = ["score", "new", "warn", "crit", "nuke"];
 
-function renderPersonHistoryDayDetail(day, selectedMetric = "score") {
+function renderPersonHistoryDayDetail(day, selectedMetric = "score", view = "monthly") {
   const detail = byId("personHistoryDayDetail");
   if (!day?.observed) {
     detail.hidden = true;
     return;
   }
   detail.hidden = false;
-  detail.innerHTML = `<strong>${escapeHtml(day.date)} · ${selectedMetric.toUpperCase()}</strong><span><b>${day[selectedMetric]}</b> ${selectedMetric === "score" ? "neglect points" : `${selectedMetric.toUpperCase()} actions`} · ${day.total} total actions · ${day.ghosts} GHOST</span>${personHistoryMetrics.map((metric) => `<span class="calendar-detail-severity ${metric} ${metric === selectedMetric ? "selected" : ""}"><i></i>${metric.toUpperCase()} ${day[metric]}</span>`).join("")}<small>Latest personal observation that day: ${escapeHtml(relativeTime(day.generatedAt))}</small>`;
+  const periodLabel = view === "quarterly" ? `${day.startDate} – ${day.endDate}` : day.date;
+  const timing = view === "quarterly"
+    ? `${day.observedDays} observed day${day.observedDays === 1 ? "" : "s"}; values are rounded daily averages.`
+    : `Latest personal observation that day: ${relativeTime(day.generatedAt)}`;
+  detail.innerHTML = `<strong>${escapeHtml(periodLabel)} · ${selectedMetric.toUpperCase()}</strong><span><b>${day[selectedMetric]}</b> ${selectedMetric === "score" ? "neglect points" : `${selectedMetric.toUpperCase()} actions`} · ${day.total} total actions · ${day.ghosts} GHOST</span>${personHistoryMetrics.map((metric) => `<span class="calendar-detail-severity ${metric} ${metric === selectedMetric ? "selected" : ""}"><i></i>${metric.toUpperCase()} ${day[metric]}</span>`).join("")}<small>${escapeHtml(timing)}</small>`;
 }
 
-function renderPersonForecast(forecast) {
+function renderPersonForecast(forecast, { loading = false } = {}) {
   const card = byId("personForecastCard");
   const score = byId("memberForecastScore");
   const change = byId("memberForecastChange");
+  if (loading) {
+    card.dataset.direction = "unknown";
+    byId("personForecastTitle").textContent = "Loading daily history…";
+    byId("personForecastDetail").textContent = "The projection will appear as soon as this member’s observations are ready.";
+    byId("personForecastMethod").textContent = "Calculating from saved daily data.";
+    score.textContent = "…";
+    change.textContent = "Loading projection";
+    return;
+  }
   if (!forecast?.available) {
     card.dataset.direction = "unknown";
     byId("personForecastTitle").textContent = "Waiting for enough history";
@@ -803,17 +982,57 @@ function renderPersonForecast(forecast) {
   change.textContent = `${sign}${forecast.change} points · ${forecast.confidence} confidence`;
 }
 
+function renderPersonHistoryMatrix(entries, history, today, quarterly = false) {
+  const header = `<span class="matrix-corner">Metric</span>${entries.map((entry) => {
+    const date = quarterly ? entry.startDate : entry.date;
+    const label = quarterly ? `W${entry.index}` : Number(date.slice(-2));
+    const title = quarterly ? `${entry.startDate} – ${entry.endDate}` : date;
+    return `<span class="matrix-day-head ${date === today ? "today" : ""}" title="${escapeHtml(title)}">${label}</span>`;
+  }).join("")}`;
+  const rows = personHistoryMetrics.map((metric) => {
+    const maximum = Math.max(0, ...entries.filter((entry) => entry.observed).map((entry) => entry[metric]));
+    const cells = entries.map((entry) => {
+      const date = quarterly ? entry.startDate : entry.date;
+      if (!entry.observed) return `<span class="matrix-cell missing ${date > today ? "future" : ""}" role="gridcell" aria-label="${escapeHtml(date)}: no snapshot">—</span>`;
+      const value = entry[metric];
+      const selected = history.selectedDate === date && history.selectedMetric === metric;
+      const label = quarterly
+        ? `${entry.startDate} to ${entry.endDate}: daily average ${value} ${metric === "score" ? "neglect points" : `${metric} actions`}`
+        : `${date}: ${value} ${metric === "score" ? "neglect points" : `${metric} actions`}`;
+      return `<button type="button" class="matrix-cell observed ${metric === "score" ? "score-cell" : ""} heat-${calendarIntensity(value, maximum)} ${selected ? "selected" : ""} ${date === today ? "today" : ""}" data-person-history-date="${date}" data-person-history-metric="${metric}" role="gridcell" aria-pressed="${selected}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${value}</button>`;
+    }).join("");
+    return `<span class="matrix-row-label ${metric}"><i></i>${metric.toUpperCase()}</span>${cells}`;
+  }).join("");
+  return header + rows;
+}
+
 function renderPersonHistory() {
   const history = state.personHistory;
   const root = byId("personHistoryHeatmapDays");
-  byId("personHistoryMonthLabel").textContent = calendarMonthLabel(history.month, history.timeZone);
-  byId("personHistoryNextMonth").disabled = history.month >= monthInTimeZone(history.timeZone);
+  const panel = root.closest(".person-history-panel");
+  const loading = Boolean(history.loading);
+  byId("personHistoryLoading").hidden = !loading;
+  byId("personHistoryLoadingTitle").textContent = `Loading @${history.login || state.selectedMemberLogin || "member"} history`;
+  panel.setAttribute("aria-busy", String(loading));
+  all("[data-person-history-view]").forEach((button) => button.classList.toggle("active", button.dataset.personHistoryView === history.view));
+  byId("personHistoryMonthLabel").textContent = calendarPeriodLabel(history.month, history.view, history.timeZone);
+  byId("personHistoryPreviousMonth").disabled = loading;
+  byId("personHistoryNextMonth").disabled = loading || calendarPeriodMonth(history.month, history.view) >= calendarPeriodMonth(monthInTimeZone(history.timeZone), history.view);
+  byId("personHistoryHeading").textContent = history.view === "yearly" ? "Yearly personal score heat map" : history.view === "quarterly" ? "Quarterly weekly score and severity" : "Score and severity heat map";
+  root.classList.toggle("yearly-calendar-matrix", history.view === "yearly");
+  root.classList.toggle("calendar-matrix", history.view !== "yearly");
+  root.classList.toggle("person-history-matrix", history.view !== "yearly");
+  root.setAttribute("aria-label", history.view === "yearly" ? "Personal daily neglect score by week and weekday" : history.view === "quarterly" ? "Personal weekly average score and severity" : "Personal score and severity by day");
   if (history.loading && !history.data) {
-    byId("personHistoryStatus").textContent = "Loading personal observations…";
-    root.style.setProperty("--calendar-days", 31);
-    root.innerHTML = `<span class="matrix-corner">Metric</span>${Array.from({ length: 31 }, (_, index) => `<span class="matrix-day-head">${index + 1}</span>`).join("")}${personHistoryMetrics.map((metric) => `<span class="matrix-row-label ${metric}"><i></i>${metric.toUpperCase()}</span>${Array.from({ length: 31 }, () => `<span class="matrix-cell loading" aria-hidden="true"></span>`).join("")}`).join("")}`;
+    byId("personHistoryStatus").textContent = `Loading ${history.view} personal observations…`;
+    byId("personDashboardUpdated").textContent = "Loading history…";
+    const columns = history.view === "quarterly" ? 14 : 31;
+    root.style.setProperty("--calendar-days", columns);
+    root.innerHTML = history.view === "yearly"
+      ? `<span class="year-calendar-loading"><i class="loading-spinner"></i> Loading personal yearly history…</span>`
+      : `<span class="matrix-corner">Metric</span>${Array.from({ length: columns }, (_, index) => `<span class="matrix-day-head">${history.view === "quarterly" ? `W${index + 1}` : index + 1}</span>`).join("")}${personHistoryMetrics.map((metric) => `<span class="matrix-row-label ${metric}"><i></i>${metric.toUpperCase()}</span>${Array.from({ length: columns }, () => `<span class="matrix-cell loading" aria-hidden="true"></span>`).join("")}`).join("")}`;
     byId("personHistoryDayDetail").hidden = true;
-    renderPersonForecast(null);
+    renderPersonForecast(null, { loading: true });
     return;
   }
   if (history.error || !history.data) {
@@ -824,53 +1043,65 @@ function renderPersonHistory() {
     return;
   }
   const report = history.data;
-  byId("personHistoryStatus").textContent = `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · latest snapshot per day · ${report.timeZone}`;
+  byId("personHistoryStatus").textContent = history.view === "yearly"
+    ? `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · each square is this member's daily neglect score · ${report.timeZone}`
+    : history.view === "quarterly"
+      ? `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · each week is the rounded daily average · ${report.timeZone}`
+      : `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · latest snapshot per day · ${report.timeZone}`;
   byId("personDashboardUpdated").textContent = report.latestGeneratedAt ? `History updated ${relativeTime(report.latestGeneratedAt)}` : "No observations yet";
-  root.style.setProperty("--calendar-days", report.days.length);
   const today = dateInTimeZone(report.timeZone);
-  const selectedDay = report.days.find((day) => day.date === history.selectedDate && day.observed)
-    || [...report.days].reverse().find((day) => day.observed);
-  history.selectedDate = selectedDay?.date || null;
-  history.selectedMetric = personHistoryMetrics.includes(history.selectedMetric) ? history.selectedMetric : "score";
-  const header = `<span class="matrix-corner">Metric</span>${report.days.map((day) => `<span class="matrix-day-head ${day.date === today ? "today" : ""}">${Number(day.date.slice(-2))}</span>`).join("")}`;
-  const rows = personHistoryMetrics.map((metric) => {
-    const maximum = Math.max(0, ...report.days.filter((day) => day.observed).map((day) => day[metric]));
-    const cells = report.days.map((day) => {
-      if (!day.observed) return `<span class="matrix-cell missing ${day.date > today ? "future" : ""}" role="gridcell" aria-label="${escapeHtml(day.date)}: no snapshot">—</span>`;
-      const value = day[metric];
-      const selected = history.selectedDate === day.date && history.selectedMetric === metric;
-      const label = `${day.date}: ${value} ${metric === "score" ? "neglect points" : `${metric} actions`}`;
-      return `<button type="button" class="matrix-cell observed ${metric === "score" ? "score-cell" : ""} heat-${calendarIntensity(value, maximum)} ${selected ? "selected" : ""} ${day.date === today ? "today" : ""}" data-person-history-date="${day.date}" data-person-history-metric="${metric}" role="gridcell" aria-pressed="${selected}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${value}</button>`;
-    }).join("");
-    return `<span class="matrix-row-label ${metric}"><i></i>${metric.toUpperCase()}</span>${cells}`;
-  }).join("");
-  root.innerHTML = header + rows;
-  renderPersonHistoryDayDetail(selectedDay, history.selectedMetric);
+  const entries = history.view === "quarterly" ? report.weeks : report.days;
+  const selectedEntry = entries.find((entry) => (entry.date || entry.startDate) === history.selectedDate && entry.observed)
+    || [...entries].reverse().find((entry) => entry.observed);
+  history.selectedDate = selectedEntry ? selectedEntry.date || selectedEntry.startDate : null;
+  history.selectedMetric = history.view === "yearly" ? "score" : personHistoryMetrics.includes(history.selectedMetric) ? history.selectedMetric : "score";
+  if (history.view === "yearly") {
+    root.innerHTML = renderYearlyCalendar(report, history, today, {
+      root,
+      dateAttribute: "data-person-history-date",
+      metricAttribute: "data-person-history-metric"
+    });
+  } else {
+    root.style.setProperty("--calendar-days", entries.length);
+    root.innerHTML = renderPersonHistoryMatrix(entries, history, today, history.view === "quarterly");
+  }
+  renderPersonHistoryDayDetail(selectedEntry, history.selectedMetric, history.view);
   renderPersonForecast(report.forecast);
 }
 
-async function loadPersonHistory({ login = state.selectedMemberLogin, month = state.personHistory.month, timeZone = state.schedule.timezone, org = state.org } = {}) {
+async function loadPersonHistory({ login = state.selectedMemberLogin, month = state.personHistory.month, view = state.personHistory.view, timeZone = state.schedule.timezone, org = state.org } = {}) {
   if (!login || !org) return;
-  const requestKey = `${org.toLowerCase()}:${login.toLowerCase()}:${month}:${timeZone}`;
-  state.personHistory = { ...state.personHistory, login, month, timeZone, loading: true, error: null };
+  month = calendarPeriodMonth(month, view);
+  const loadingStartedAt = Date.now();
+  const requestKey = `${org.toLowerCase()}:${login.toLowerCase()}:${month}:${view}:${timeZone}`;
+  state.personHistory = { ...state.personHistory, login, month, view, timeZone, data: null, loading: true, error: null };
   renderPersonHistory();
   try {
-    const query = new URLSearchParams({ org, login, month, timezone: timeZone });
+    const query = new URLSearchParams({ org, login, month, view, timezone: timeZone });
     const response = await fetch(`/api/snapshot/person-history?${query}`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not load personal backlog history.");
-    const activeKey = `${state.org.toLowerCase()}:${String(state.selectedMemberLogin || "").toLowerCase()}:${state.personHistory.month}:${state.personHistory.timeZone}`;
+    const activeKey = `${state.org.toLowerCase()}:${String(state.selectedMemberLogin || "").toLowerCase()}:${state.personHistory.month}:${state.personHistory.view}:${state.personHistory.timeZone}`;
     if (activeKey !== requestKey) return;
+    await wait(Math.max(0, 450 - (Date.now() - loadingStartedAt)));
+    const currentKey = `${state.org.toLowerCase()}:${String(state.selectedMemberLogin || "").toLowerCase()}:${state.personHistory.month}:${state.personHistory.view}:${state.personHistory.timeZone}`;
+    if (currentKey !== requestKey) return;
     state.personHistory = { ...state.personHistory, data, loading: false, error: null, selectedDate: null };
   } catch (error) {
+    const activeKey = `${state.org.toLowerCase()}:${String(state.selectedMemberLogin || "").toLowerCase()}:${state.personHistory.month}:${state.personHistory.view}:${state.personHistory.timeZone}`;
+    if (activeKey !== requestKey) return;
+    await wait(Math.max(0, 450 - (Date.now() - loadingStartedAt)));
+    const currentKey = `${state.org.toLowerCase()}:${String(state.selectedMemberLogin || "").toLowerCase()}:${state.personHistory.month}:${state.personHistory.view}:${state.personHistory.timeZone}`;
+    if (currentKey !== requestKey) return;
     state.personHistory = { ...state.personHistory, data: null, loading: false, error: error.message };
   }
   renderPersonHistory();
 }
 
-function changePersonHistoryMonth(offset) {
+function changePersonHistoryPeriod(offset) {
   const [year, month] = state.personHistory.month.split("-").map(Number);
-  const next = new Date(Date.UTC(year, month - 1 + offset, 1));
+  const step = state.personHistory.view === "yearly" ? 12 : state.personHistory.view === "quarterly" ? 3 : 1;
+  const next = new Date(Date.UTC(year, month - 1 + offset * step, 1));
   loadPersonHistory({ month: `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}` });
 }
 
@@ -1145,6 +1376,19 @@ function calendarMonthLabel(month, timeZone) {
     .format(new Date(Date.UTC(year, monthNumber - 1, 15, 12)));
 }
 
+function calendarPeriodLabel(month, view, timeZone) {
+  const [year, monthNumber] = month.split("-").map(Number);
+  if (view === "yearly") return String(year);
+  if (view === "quarterly") return `Q${Math.floor((monthNumber - 1) / 3) + 1} ${year}`;
+  return calendarMonthLabel(month, timeZone);
+}
+
+function calendarPeriodMonth(month, view) {
+  const [year, monthNumber] = month.split("-").map(Number);
+  const normalizedMonth = view === "yearly" ? 1 : view === "quarterly" ? Math.floor((monthNumber - 1) / 3) * 3 + 1 : monthNumber;
+  return `${year}-${String(normalizedMonth).padStart(2, "0")}`;
+}
+
 function calendarIntensity(value, maximum) {
   if (!value || !maximum) return 0;
   const ratio = value / maximum;
@@ -1156,28 +1400,127 @@ function calendarIntensity(value, maximum) {
   return 1;
 }
 
-function renderCalendarDayDetail(day, selectedSeverity) {
+function renderCalendarDayDetail(day, selectedSeverity, view = "monthly") {
   const detail = byId("calendarDayDetail");
   if (!day?.observed) {
     detail.hidden = true;
     return;
   }
+  const scoreSelected = view === "yearly" || selectedSeverity === "score";
   const severity = calendarSeverities.includes(selectedSeverity) ? selectedSeverity : "nuke";
-  detail.innerHTML = `<strong>${escapeHtml(day.date)} · ${severity.toUpperCase()}</strong><span><b>${day[severity]}</b> ${severity.toUpperCase()} actions · ${day.total} total actions · ${day.score} neglect points</span>${calendarSeverities.map((entry) => `<span class="calendar-detail-severity ${entry} ${entry === severity ? "selected" : ""}"><i></i>${entry.toUpperCase()} ${day[entry]}</span>`).join("")}<small>Latest snapshot that day: ${escapeHtml(relativeTime(day.generatedAt))}</small>`;
+  const periodLabel = view === "quarterly" ? `${day.startDate} – ${day.endDate}` : day.date;
+  const primaryLabel = scoreSelected ? "NEGLECT SCORE" : severity.toUpperCase();
+  const primaryValue = scoreSelected ? `${day.score} points` : `${day[severity]} ${severity.toUpperCase()} actions`;
+  const timing = view === "quarterly"
+    ? `${day.observedDays} observed day${day.observedDays === 1 ? "" : "s"}; values are rounded daily averages.`
+    : `Latest snapshot that day: ${relativeTime(day.generatedAt)}`;
+  detail.innerHTML = `<strong>${escapeHtml(periodLabel)} · ${primaryLabel}</strong><span><b>${primaryValue}</b> · ${day.total} total actions${scoreSelected ? "" : ` · ${day.score} neglect points`}</span>${calendarSeverities.map((entry) => `<span class="calendar-detail-severity ${entry} ${!scoreSelected && entry === severity ? "selected" : ""}"><i></i>${entry.toUpperCase()} ${day[entry]}</span>`).join("")}<small>${escapeHtml(timing)}</small>`;
   detail.hidden = false;
+}
+
+function renderOrganizationForecast() {
+  const root = byId("orgScoreForecast");
+  const score = byId("orgForecastScore");
+  const detail = byId("orgForecastChange");
+  const confidence = byId("orgForecastConfidence");
+  const forecast = state.backlogCalendar.data?.forecast;
+  if (!forecast?.available) {
+    root.dataset.direction = "unknown";
+    root.title = "The deterministic projection requires at least three observed days.";
+    score.textContent = "—";
+    detail.textContent = state.backlogCalendar.loading
+      ? "Collecting daily history"
+      : `${forecast?.sampleDays || 0} observed day${forecast?.sampleDays === 1 ? "" : "s"} · need at least 3`;
+    confidence.textContent = "Forecast unavailable";
+    return;
+  }
+  const sign = forecast.change > 0 ? "+" : "";
+  const directionIcon = forecast.direction === "increase" ? "↑" : forecast.direction === "decrease" ? "↓" : "→";
+  const direction = forecast.direction === "increase" ? "increase" : forecast.direction === "decrease" ? "decrease" : "stable";
+  root.dataset.direction = forecast.direction;
+  root.title = `${forecast.method}; ${forecast.sampleDays} daily points; slope ${forecast.slopePerDay} points/day; R² ${forecast.rSquared}.`;
+  score.textContent = forecast.projectedScore.toLocaleString();
+  detail.textContent = `${directionIcon} ${sign}${forecast.change.toLocaleString()} points · ${direction}`;
+  confidence.textContent = `${forecast.confidence} confidence`;
+}
+
+function renderSeverityCalendar(entries, calendar, today, quarterly = false) {
+  const maximum = Math.max(0, ...entries.filter((entry) => entry.observed).flatMap((entry) => calendarSeverities.map((severity) => entry[severity])));
+  const header = entries.map((entry) => {
+    const date = quarterly ? entry.startDate : entry.date;
+    const label = quarterly ? `W${entry.index}` : Number(date.slice(-2));
+    const title = quarterly ? `${entry.startDate} – ${entry.endDate}` : date;
+    return `<span class="matrix-day-head ${date === today ? "today" : ""}" title="${escapeHtml(title)}">${label}</span>`;
+  }).join("");
+  const rows = calendarSeverities.map((severity) => {
+    const cells = entries.map((entry) => {
+      const date = quarterly ? entry.startDate : entry.date;
+      const future = date > today;
+      if (!entry.observed) return `<span class="matrix-cell missing ${future ? "future" : ""}" role="gridcell" aria-label="${escapeHtml(date)}: ${future ? "upcoming period" : "no collected snapshot"}">—</span>`;
+      const selected = calendar.selectedDate === date && calendar.selectedSeverity === severity;
+      const value = entry[severity];
+      const description = quarterly
+        ? `${entry.startDate} to ${entry.endDate}: daily average ${value} ${severity.toUpperCase()} actions; ${entry.observedDays} observed days`
+        : `${date}: ${value} ${severity.toUpperCase()} actions; ${entry.total} total actions; ${entry.score} neglect points`;
+      return `<button type="button" class="matrix-cell observed heat-${calendarIntensity(value, maximum)} ${selected ? "selected" : ""} ${date === today ? "today" : ""}" data-calendar-date="${date}" data-calendar-severity="${severity}" role="gridcell" aria-pressed="${selected}" aria-label="${escapeHtml(description)}" title="${escapeHtml(description)}">${value}</button>`;
+    }).join("");
+    return `<span class="matrix-row-label ${severity}" role="rowheader"><i></i>${severity.toUpperCase()}</span>${cells}`;
+  }).join("");
+  return `<span class="matrix-corner">Severity</span>${header}${rows}`;
+}
+
+function renderYearlyCalendar(report, selection, today, {
+  root = byId("calendarHeatmapDays"),
+  dateAttribute = "data-calendar-date",
+  metricAttribute = "data-calendar-severity"
+} = {}) {
+  const observed = report.days.filter((day) => day.observed);
+  const maximum = Math.max(0, ...observed.map((day) => day.score));
+  const firstDate = new Date(`${report.period.startDate}T00:00:00Z`);
+  const startOffset = (firstDate.getUTCDay() + 6) % 7;
+  const monthHeaders = [];
+  let lastMonth = "";
+  const cells = report.days.map((day, dayIndex) => {
+    const date = new Date(`${day.date}T00:00:00Z`);
+    const month = day.date.slice(0, 7);
+    const column = Math.floor((dayIndex + startOffset) / 7) + 2;
+    const row = ((date.getUTCDay() + 6) % 7) + 2;
+    if (month !== lastMonth) {
+      monthHeaders.push(`<span class="year-month-head" style="grid-column:${column};grid-row:1">${new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(date)}</span>`);
+      lastMonth = month;
+    }
+    const future = day.date > today;
+    if (!day.observed) return `<span class="year-day-cell missing ${future ? "future" : ""}" style="grid-column:${column};grid-row:${row}" role="gridcell" aria-label="${day.date}: ${future ? "upcoming day" : "no collected snapshot"}"></span>`;
+    const selected = selection.selectedDate === day.date;
+    const description = `${day.date}: ${day.score} neglect points; ${day.total} total actions`;
+    return `<button type="button" class="year-day-cell observed heat-${calendarIntensity(day.score, maximum)} ${selected ? "selected" : ""} ${day.date === today ? "today" : ""}" style="grid-column:${column};grid-row:${row}" ${dateAttribute}="${day.date}" ${metricAttribute}="score" role="gridcell" aria-pressed="${selected}" aria-label="${escapeHtml(description)}" title="${escapeHtml(description)}"></button>`;
+  }).join("");
+  const weekdayLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label, index) => `<span class="year-weekday" style="grid-column:1;grid-row:${index + 2}">${label}</span>`).join("");
+  const weekCount = Math.ceil((report.days.length + startOffset) / 7);
+  root.style.setProperty("--calendar-weeks", weekCount);
+  return `${monthHeaders.join("")}${weekdayLabels}${cells}`;
 }
 
 function renderBacklogCalendar() {
   const calendar = state.backlogCalendar;
   const daysRoot = byId("calendarHeatmapDays");
+  renderOrganizationForecast();
   if (!daysRoot) return;
-  byId("calendarMonthLabel").textContent = calendarMonthLabel(calendar.month, calendar.timeZone);
-  byId("calendarNextMonth").disabled = calendar.month >= monthInTimeZone(calendar.timeZone);
+  all("[data-calendar-view]").forEach((button) => button.classList.toggle("active", button.dataset.calendarView === calendar.view));
+  byId("calendarMonthLabel").textContent = calendarPeriodLabel(calendar.month, calendar.view, calendar.timeZone);
+  byId("calendarNextMonth").disabled = calendarPeriodMonth(calendar.month, calendar.view) >= calendarPeriodMonth(monthInTimeZone(calendar.timeZone), calendar.view);
+  byId("neglectHeatmapHeading").textContent = calendar.view === "yearly" ? "Yearly neglect score heat map" : calendar.view === "quarterly" ? "Quarterly weekly severity heat map" : "Monthly severity heat map";
+  daysRoot.classList.toggle("yearly-calendar-matrix", calendar.view === "yearly");
+  daysRoot.classList.toggle("calendar-matrix", calendar.view !== "yearly");
+  daysRoot.setAttribute("aria-label", calendar.view === "yearly" ? "Daily neglect score by week and weekday" : calendar.view === "quarterly" ? "Weekly average severity by quarter" : "Severity by day of month");
 
   if (calendar.loading && !calendar.data) {
-    byId("calendarHeatmapStatus").textContent = "Loading daily observations…";
-    daysRoot.style.setProperty("--calendar-days", 31);
-    daysRoot.innerHTML = `<span class="matrix-corner">Severity</span>${Array.from({ length: 31 }, (_, index) => `<span class="matrix-day-head">${index + 1}</span>`).join("")}${calendarSeverities.map((severity) => `<span class="matrix-row-label ${severity}"><i></i>${severity.toUpperCase()}</span>${Array.from({ length: 31 }, () => `<span class="matrix-cell loading" aria-hidden="true"></span>`).join("")}`).join("")}`;
+    byId("calendarHeatmapStatus").textContent = `Loading ${calendar.view} observations…`;
+    const columns = calendar.view === "quarterly" ? 14 : 31;
+    daysRoot.style.setProperty("--calendar-days", columns);
+    daysRoot.innerHTML = calendar.view === "yearly"
+      ? `<span class="year-calendar-loading"><i class="loading-spinner"></i> Loading yearly history…</span>`
+      : `<span class="matrix-corner">Severity</span>${Array.from({ length: columns }, (_, index) => `<span class="matrix-day-head">${calendar.view === "quarterly" ? `W${index + 1}` : index + 1}</span>`).join("")}${calendarSeverities.map((severity) => `<span class="matrix-row-label ${severity}"><i></i>${severity.toUpperCase()}</span>${Array.from({ length: columns }, () => `<span class="matrix-cell loading" aria-hidden="true"></span>`).join("")}`).join("")}`;
     renderCalendarDayDetail(null);
     return;
   }
@@ -1190,48 +1533,46 @@ function renderBacklogCalendar() {
 
   const report = calendar.data;
   if (!report) return;
-  const maximum = Math.max(0, ...report.days.filter((day) => day.observed).flatMap((day) => calendarSeverities.map((severity) => day[severity])));
-  byId("calendarHeatmapStatus").textContent = `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · each cell is that severity's action count · ${report.timeZone}`;
+  byId("calendarHeatmapStatus").textContent = calendar.view === "yearly"
+    ? `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · each square is that day's neglect score · ${report.timeZone}`
+    : calendar.view === "quarterly"
+      ? `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · each week is the rounded daily average · ${report.timeZone}`
+      : `${report.observedDays} observed day${report.observedDays === 1 ? "" : "s"} · each cell is that severity's action count · ${report.timeZone}`;
+  byId("calendarLegendLow").textContent = calendar.view === "yearly" ? "Lower score" : "Fewer actions";
+  byId("calendarLegendHigh").textContent = calendar.view === "yearly" ? "Higher score" : "More actions";
   const today = dateInTimeZone(report.timeZone);
-  const selectedDay = report.days.find((day) => day.date === calendar.selectedDate && day.observed)
-    || [...report.days].reverse().find((day) => day.observed);
-  calendar.selectedDate = selectedDay?.date || null;
-  calendar.selectedSeverity = calendarSeverities.includes(calendar.selectedSeverity) ? calendar.selectedSeverity : "nuke";
-  daysRoot.style.setProperty("--calendar-days", report.days.length);
-  const dayHeaders = report.days.map((day) => `<span class="matrix-day-head ${day.date === today ? "today" : ""}" title="${escapeHtml(day.date)}">${Number(day.date.slice(-2))}</span>`).join("");
-  const severityRows = calendarSeverities.map((severity) => {
-    const cells = report.days.map((day) => {
-      const future = day.date > today;
-      if (!day.observed) {
-        return `<span class="matrix-cell missing ${future ? "future" : ""} ${day.date === today ? "today" : ""}" role="gridcell" aria-label="${day.date}: ${future ? "upcoming day" : "no collected snapshot"}">—</span>`;
-      }
-      const selected = calendar.selectedDate === day.date && calendar.selectedSeverity === severity;
-      const value = day[severity];
-      const description = `${day.date}: ${value} ${severity.toUpperCase()} actions; ${day.total} total actions; ${day.score} neglect points`;
-      return `<button type="button" class="matrix-cell observed heat-${calendarIntensity(value, maximum)} ${selected ? "selected" : ""} ${day.date === today ? "today" : ""}" data-calendar-date="${day.date}" data-calendar-severity="${severity}" role="gridcell" aria-pressed="${selected}" aria-label="${escapeHtml(description)}" title="${escapeHtml(description)}">${value}</button>`;
-    }).join("");
-    return `<span class="matrix-row-label ${severity}" role="rowheader"><i></i>${severity.toUpperCase()}</span>${cells}`;
-  }).join("");
-  daysRoot.innerHTML = `<span class="matrix-corner">Severity</span>${dayHeaders}${severityRows}`;
-
-  renderCalendarDayDetail(selectedDay, calendar.selectedSeverity);
+  const entries = calendar.view === "quarterly" ? report.weeks : report.days;
+  const selectedEntry = entries.find((entry) => (entry.date || entry.startDate) === calendar.selectedDate && entry.observed)
+    || [...entries].reverse().find((entry) => entry.observed);
+  calendar.selectedDate = selectedEntry ? selectedEntry.date || selectedEntry.startDate : null;
+  calendar.selectedSeverity = calendar.view === "yearly" ? "score" : calendarSeverities.includes(calendar.selectedSeverity) ? calendar.selectedSeverity : "nuke";
+  if (calendar.view === "yearly") {
+    daysRoot.innerHTML = renderYearlyCalendar(report, calendar, today);
+  } else {
+    daysRoot.style.setProperty("--calendar-days", entries.length);
+    daysRoot.innerHTML = renderSeverityCalendar(entries, calendar, today, calendar.view === "quarterly");
+  }
+  renderCalendarDayDetail(selectedEntry, calendar.selectedSeverity, calendar.view);
 }
 
-async function loadBacklogCalendar({ month = state.backlogCalendar.month, timeZone = state.schedule.timezone, org = state.org } = {}) {
-  state.backlogCalendar = { ...state.backlogCalendar, month, timeZone, loading: true, error: null, selectedDate: null, selectedSeverity: null };
+async function loadBacklogCalendar({ month = state.backlogCalendar.month, view = state.backlogCalendar.view, timeZone = state.schedule.timezone, org = state.org } = {}) {
+  month = calendarPeriodMonth(month, view);
+  const currentData = state.backlogCalendar.data;
+  const data = currentData?.month === month && currentData?.view === view && currentData?.timeZone === timeZone ? currentData : null;
+  state.backlogCalendar = { ...state.backlogCalendar, month, view, timeZone, data, loading: true, error: null, selectedDate: null, selectedSeverity: null };
   renderBacklogCalendar();
   if (!org) {
     state.backlogCalendar = { ...state.backlogCalendar, loading: false, data: null, error: "Add an organization to collect daily backlog history." };
     renderBacklogCalendar();
     return;
   }
-  const requested = { month, timeZone, org };
+  const requested = { month, view, timeZone, org };
   try {
-    const query = new URLSearchParams({ org, month, timezone: timeZone });
+    const query = new URLSearchParams({ org, month, view, timezone: timeZone });
     const response = await fetch(`/api/snapshot/calendar?${query}`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not load backlog calendar history.");
-    if (state.backlogCalendar.month !== requested.month || state.backlogCalendar.timeZone !== requested.timeZone || state.org !== requested.org) return;
+    if (state.backlogCalendar.month !== requested.month || state.backlogCalendar.view !== requested.view || state.backlogCalendar.timeZone !== requested.timeZone || state.org !== requested.org) return;
     state.backlogCalendar = { ...state.backlogCalendar, data, loading: false, error: null };
   } catch (error) {
     state.backlogCalendar = { ...state.backlogCalendar, data: null, loading: false, error: error.message };
@@ -1239,9 +1580,32 @@ async function loadBacklogCalendar({ month = state.backlogCalendar.month, timeZo
   renderBacklogCalendar();
 }
 
-function changeCalendarMonth(offset) {
+async function loadTeamForecasts({ org = state.org || state.data.org, timeZone = state.schedule.timezone } = {}) {
+  if (!org || org === "GitHub") return null;
+  const requested = { org, timeZone };
+  state.teamForecasts = { ...state.teamForecasts, loading: true, error: null };
+  renderMembers();
+  try {
+    const response = await fetch(`/api/snapshot/team-forecasts?org=${encodeURIComponent(org)}&timezone=${encodeURIComponent(timeZone)}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not load team projections.");
+    if (state.org !== requested.org || state.schedule.timezone !== requested.timeZone) return null;
+    state.teamForecasts = { data, loading: false, error: null };
+    renderMembers();
+    return data;
+  } catch (error) {
+    if (state.org !== requested.org || state.schedule.timezone !== requested.timeZone) return null;
+    state.teamForecasts = { data: null, loading: false, error: error.message };
+    renderMembers();
+    console.warn(error.message);
+    return null;
+  }
+}
+
+function changeCalendarPeriod(offset) {
   const [year, month] = state.backlogCalendar.month.split("-").map(Number);
-  const next = new Date(Date.UTC(year, month - 1 + offset, 1));
+  const step = state.backlogCalendar.view === "yearly" ? 12 : state.backlogCalendar.view === "quarterly" ? 3 : 1;
+  const next = new Date(Date.UTC(year, month - 1 + offset * step, 1));
   loadBacklogCalendar({ month: `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}` });
 }
 
@@ -1400,16 +1764,16 @@ function updatePageUrl(page, open, mode = "push") {
 }
 
 function dedicatedPageFromLocation() {
-  const pages = new Set(["settings", "repository-health", "organization"]);
+  const pages = new Set(["settings", "repository-health", "members", "organization"]);
   const pathPage = window.location.pathname.replace(/^\/+|\/+$/g, "");
-  if (pages.has(pathPage)) return pathPage;
   if (personLoginFromUrl()) {
     const url = new URL(window.location.href);
-    url.pathname = "/organization";
+    url.pathname = "/members";
     url.hash = "";
-    window.history.replaceState({ page: "organization", person: personLoginFromUrl() }, "", url);
-    return "organization";
+    window.history.replaceState({ page: "members", person: personLoginFromUrl() }, "", url);
+    return "members";
   }
+  if (pages.has(pathPage)) return pathPage;
   const legacyHashPage = window.location.hash.replace(/^#/, "");
   if (!pages.has(legacyHashPage)) return null;
   const url = new URL(window.location.href);
@@ -1477,11 +1841,38 @@ function closeRepositoryHealthPage({ updateHistory = true } = {}) {
 function openOrganizationPage({ updateHistory = true } = {}) {
   if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
   if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
+  byId("organizationPage").dataset.directoryMode = "organization";
+  byId("organizationPageKicker").textContent = "Organization";
+  byId("organizationHeading").textContent = "Repository inventory";
+  byId("organizationPageDescription").textContent = "Repository ownership, backlog totals, test health, and image risk in one organization view.";
+  byId("organizationDirectory").hidden = false;
+  byId("personDashboard").hidden = true;
+  byId("membersSection").hidden = true;
+  byId("repositoriesSection").hidden = false;
+  byId("organizationPage").setAttribute("aria-labelledby", "organizationHeading");
   setActiveNav("navOrganization");
   byId("organizationPage").hidden = false;
   document.body.classList.add("workspace-page-open");
   one(".sidebar").classList.remove("open");
   if (updateHistory) updatePageUrl("organization", true);
+  byId("organizationPage").scrollTo({ top: 0 });
+}
+
+function openMembersPage({ updateHistory = true } = {}) {
+  if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
+  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
+  byId("organizationPage").dataset.directoryMode = "members";
+  byId("organizationPageKicker").textContent = "Members";
+  byId("organizationHeading").textContent = "Teams and active members";
+  byId("organizationPageDescription").textContent = "Team membership, primary and secondary associations, neglect scores, and projected trends.";
+  byId("membersSection").hidden = false;
+  byId("repositoriesSection").hidden = true;
+  setActiveNav("navMembers");
+  byId("organizationPage").hidden = false;
+  document.body.classList.add("workspace-page-open");
+  one(".sidebar").classList.remove("open");
+  renderMemberDetail();
+  if (updateHistory) updatePageUrl("members", true);
   byId("organizationPage").scrollTo({ top: 0 });
 }
 
@@ -1496,6 +1887,7 @@ function syncDedicatedPageFromLocation() {
   const page = dedicatedPageFromLocation();
   if (page === "settings") return openSettingsPage({ updateHistory: false });
   if (page === "repository-health") return openRepositoryHealthPage({ updateHistory: false });
+  if (page === "members") return openMembersPage({ updateHistory: false });
   if (page === "organization") return openOrganizationPage({ updateHistory: false });
   if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
   if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
@@ -1539,6 +1931,7 @@ async function loadSchedule() {
     if (!byId("settingsPage").hidden) syncScheduleEditor();
     if (timezoneChanged) {
       loadBacklogCalendar({ timeZone: schedule.timezone });
+      loadTeamForecasts({ timeZone: schedule.timezone });
       if (state.selectedMemberLogin) loadPersonHistory({ month: monthInTimeZone(schedule.timezone), timeZone: schedule.timezone });
     }
   } catch (error) {
@@ -1577,6 +1970,7 @@ async function saveSchedule() {
     syncScheduleEditor();
     if (timezoneChanged) {
       loadBacklogCalendar({ timeZone: schedule.timezone });
+      loadTeamForecasts({ timeZone: schedule.timezone });
       if (state.selectedMemberLogin) loadPersonHistory({ month: monthInTimeZone(schedule.timezone), timeZone: schedule.timezone });
     }
     toast(`Schedule saved · ${scheduleDayLabels[schedule.day]} at ${schedule.time} · ${schedule.timezone}`);
@@ -1615,15 +2009,20 @@ function renderGoogleChatConfig(config) {
 
 function renderChatRecipients() {
   const saved = new Map(state.googleChat.recipients.map((recipient) => [recipient.githubLogin.toLowerCase(), recipient]));
+  const teamCatalog = [...new Map([
+    ...(state.data.membership?.teams?.catalog || []),
+    ...(state.data.members || []).flatMap((member) => member.teams || [])
+  ].filter((team) => team?.slug).map((team) => [team.slug, team])).values()]
+    .sort((left, right) => String(left.name || left.slug).localeCompare(String(right.name || right.slug)));
   const people = new Map();
   for (const member of state.data.members || []) {
     if (member.activity?.status === "inactive") continue;
-    people.set(member.login.toLowerCase(), { login: member.login, name: member.name || member.login });
+    people.set(member.login.toLowerCase(), { login: member.login, name: member.name || member.login, member });
   }
   for (const person of state.data.people || []) {
     if (["unassigned", "unowned-pr"].includes(person.id) || person.id?.startsWith("team-")) continue;
     const login = person.login || person.id;
-    if (login) people.set(login.toLowerCase(), { login, name: person.name || login });
+    if (login) people.set(login.toLowerCase(), { ...people.get(login.toLowerCase()), login, name: person.name || login });
   }
   for (const recipient of state.googleChat.recipients) {
     if (!people.has(recipient.githubLogin.toLowerCase())) people.set(recipient.githubLogin.toLowerCase(), { login: recipient.githubLogin, name: recipient.githubLogin });
@@ -1631,10 +2030,21 @@ function renderChatRecipients() {
   const entries = [...people.values()].sort((a, b) => a.login.localeCompare(b.login));
   byId("chatRecipientList").innerHTML = entries.length ? entries.map((person) => {
     const recipient = saved.get(person.login.toLowerCase());
-    const searchText = `${person.login} @${person.login} ${person.name}`.toLocaleLowerCase();
+    const classification = memberTeamClassification(person.member);
+    const automaticTeam = classification.memberships?.[0] || null;
+    const automaticLabel = automaticTeam?.name || automaticTeam?.slug || "Unassigned";
+    const teamOptions = teamCatalog.map((team) => `<option value="${escapeHtml(team.slug)}" ${recipient?.primaryTeamSlug === team.slug ? "selected" : ""}>${escapeHtml(team.name || team.slug)}</option>`).join("");
+    const membershipLabel = classification.memberships?.length
+      ? classification.memberships.map((team) => team.name || team.slug).join(", ")
+      : "No visible GitHub team";
+    const searchText = `${person.login} @${person.login} ${person.name} ${membershipLabel}`.toLocaleLowerCase();
     return `<label class="chat-recipient-row" data-recipient-search-row data-recipient-search="${escapeHtml(searchText)}">
       <input type="checkbox" data-chat-enabled="${escapeHtml(person.login)}" ${recipient?.enabled !== false ? "checked" : ""}>
-      <span><strong>@${escapeHtml(person.login)}</strong><small>${escapeHtml(person.name)}</small></span>
+      <span><strong>@${escapeHtml(person.login)}</strong><small title="${escapeHtml(membershipLabel)}">${escapeHtml(membershipLabel)}</small></span>
+      <select data-primary-team="${escapeHtml(person.login)}" aria-label="Primary team for ${escapeHtml(person.login)}" title="All visible teams: ${escapeHtml(membershipLabel)}">
+        <option value="" ${recipient?.primaryTeamSlug ? "" : "selected"}>Auto · ${escapeHtml(automaticLabel)}</option>
+        ${teamOptions}
+      </select>
       <select data-member-role="${escapeHtml(person.login)}" aria-label="Role for ${escapeHtml(person.login)}">
         <option value="developer" ${(recipient?.memberRole || "developer") === "developer" ? "selected" : ""}>Developer</option>
         <option value="manager" ${recipient?.memberRole === "manager" ? "selected" : ""}>Manager</option>
@@ -1645,7 +2055,8 @@ function renderChatRecipients() {
   }).join("") + `<span class="chat-recipient-empty" data-recipient-search-empty hidden>No members match this search.</span>` : `<span class="chat-recipient-empty">No active organization members are available in the current snapshot.</span>`;
   const mappedCount = state.googleChat.recipients.filter((recipient) => recipient.enabled && (recipient.chatUserId || recipient.workEmail)).length;
   const managerCount = state.googleChat.recipients.filter((recipient) => recipient.memberRole === "manager").length;
-  byId("chatRecipientCount").textContent = `${managerCount} manager${managerCount === 1 ? "" : "s"} · ${mappedCount} delivery mapping${mappedCount === 1 ? "" : "s"}`;
+  const teamOverrideCount = state.googleChat.recipients.filter((recipient) => recipient.primaryTeamSlug).length;
+  byId("chatRecipientCount").textContent = `${managerCount} manager${managerCount === 1 ? "" : "s"} · ${teamOverrideCount} team override${teamOverrideCount === 1 ? "" : "s"} · ${mappedCount} delivery mapping${mappedCount === 1 ? "" : "s"}`;
   filterChatRecipients();
   applyDeliveryAdminAccess();
 }
@@ -1776,6 +2187,7 @@ async function saveGoogleChatRecipients() {
     return {
       githubLogin,
       memberRole: roleInput.value,
+      primaryTeamSlug: byId("chatRecipientList").querySelector(`[data-primary-team="${CSS.escape(githubLogin)}"]`)?.value || "",
       chatUserId: chatUserIdInput?.value.trim() || "",
       workEmail: workEmailInput?.value.trim() || "",
       enabled: byId("chatRecipientList").querySelector(`[data-chat-enabled="${CSS.escape(githubLogin)}"]`)?.checked !== false
@@ -1793,6 +2205,7 @@ async function saveGoogleChatRecipients() {
     if (!response.ok) throw new Error(result.error || "Could not save delivery identity mappings.");
     state.googleChat.recipients = result.recipients;
     renderChatRecipients();
+    await loadLatestSnapshot({ silent: true, org: state.org });
     toast(`Saved roles and delivery identities for ${result.recipients.length} member${result.recipients.length === 1 ? "" : "s"}.`);
   } catch (error) {
     byId("chatRecipientsError").textContent = error.message;
@@ -2242,10 +2655,24 @@ async function loadLatestSnapshot({ silent = false, org = state.org, fallbackToL
       : {};
     const response = await fetch(`/api/snapshot/latest${query}`, { headers });
     if (response.status === 304) {
+      const needsPersonHistory = Boolean(state.selectedMemberLogin && !state.personHistory.data);
+      if (needsPersonHistory) {
+        state.personHistory = {
+          ...state.personHistory,
+          login: state.selectedMemberLogin,
+          month: monthInTimeZone(state.schedule.timezone),
+          timeZone: state.schedule.timezone,
+          data: null,
+          loading: true,
+          error: null,
+          selectedDate: null
+        };
+      }
       if (state.cacheHydrated) {
         state.cacheHydrated = false;
         render();
       }
+      if (needsPersonHistory) await loadPersonHistory({ org: state.data.org });
       return state.data;
     }
     if (response.status === 404 && fallbackToLatest && org) {
@@ -2272,6 +2699,7 @@ async function loadLatestSnapshot({ silent = false, org = state.org, fallbackToL
     localStorage.setItem("backlog-atlas-org", data.org);
     if (changed || initialLoad || wasCacheHydrated) render();
     if (changed || initialLoad || wasCacheHydrated) loadBacklogCalendar({ org: data.org });
+    if (changed || initialLoad || wasCacheHydrated) loadTeamForecasts({ org: data.org });
     if ((changed || initialLoad || wasCacheHydrated) && state.selectedMemberLogin) loadPersonHistory({ org: data.org });
     persistReportCache();
     if (!silent) toast(`Loaded collected snapshot · ${data.summary.totalActions} actions`);
@@ -2500,7 +2928,8 @@ async function loadLatestContainerSecurity({ silent = false, org = state.org } =
 
 async function loadContainerScanStatus({ silent = true, syncEditor = false, org = state.org || state.data.org } = {}) {
   if (!org || org === "GitHub") return null;
-  const previous = state.containerScan.request;
+  const previousScan = state.containerScan;
+  const previous = previousScan.request;
   try {
     const response = await fetch(`/api/container-security/scan?org=${encodeURIComponent(org)}`);
     const data = await response.json();
@@ -2511,7 +2940,11 @@ async function loadContainerScanStatus({ silent = true, syncEditor = false, org 
       && (previous?.id !== data.request.id || previous?.status !== "completed");
     const progressChanged = data.request?.status === "running"
       && (previous?.id !== data.request.id || previous?.progress?.current !== data.request.progress?.current);
-    if (completedNow || progressChanged) await loadLatestContainerSecurity({ silent: true, org });
+    const latestResultChanged = Boolean(data.latestResult?.scannedAt)
+      && data.latestResult.scannedAt !== previousScan.latestResult?.scannedAt;
+    if (completedNow || progressChanged || latestResultChanged) {
+      await loadLatestContainerSecurity({ silent: true, org });
+    }
     return data;
   } catch (error) {
     console.warn(error.message);
@@ -2614,8 +3047,12 @@ all("[data-filter]").forEach((button) => button.addEventListener("click", () => 
   state.filter = button.dataset.filter;
   renderPeople();
 }));
-byId("calendarPreviousMonth").addEventListener("click", () => changeCalendarMonth(-1));
-byId("calendarNextMonth").addEventListener("click", () => changeCalendarMonth(1));
+byId("calendarPreviousMonth").addEventListener("click", () => changeCalendarPeriod(-1));
+byId("calendarNextMonth").addEventListener("click", () => changeCalendarPeriod(1));
+all("[data-calendar-view]").forEach((button) => button.addEventListener("click", () => {
+  if (button.dataset.calendarView === state.backlogCalendar.view) return;
+  loadBacklogCalendar({ view: button.dataset.calendarView });
+}));
 byId("calendarHeatmapDays").addEventListener("click", (event) => {
   const day = event.target.closest("[data-calendar-date]");
   if (!day) return;
@@ -2623,8 +3060,12 @@ byId("calendarHeatmapDays").addEventListener("click", (event) => {
   state.backlogCalendar.selectedSeverity = day.dataset.calendarSeverity;
   renderBacklogCalendar();
 });
-byId("personHistoryPreviousMonth").addEventListener("click", () => changePersonHistoryMonth(-1));
-byId("personHistoryNextMonth").addEventListener("click", () => changePersonHistoryMonth(1));
+byId("personHistoryPreviousMonth").addEventListener("click", () => changePersonHistoryPeriod(-1));
+byId("personHistoryNextMonth").addEventListener("click", () => changePersonHistoryPeriod(1));
+all("[data-person-history-view]").forEach((button) => button.addEventListener("click", () => {
+  if (button.dataset.personHistoryView === state.personHistory.view) return;
+  loadPersonHistory({ view: button.dataset.personHistoryView });
+}));
 byId("personHistoryHeatmapDays").addEventListener("click", (event) => {
   const cell = event.target.closest("[data-person-history-date]");
   if (!cell) return;
@@ -2750,6 +3191,13 @@ all("[data-close-settings]").forEach((button) => button.addEventListener("click"
 }));
 byId("navSettings").addEventListener("click", () => openSettingsPage());
 byId("navHealth").addEventListener("click", () => openRepositoryHealthPage());
+byId("navMembers").addEventListener("click", () => {
+  state.selectedMemberLogin = null;
+  state.personHistory = { ...state.personHistory, login: null, data: null, loading: false, error: null, selectedDate: null };
+  updatePersonUrl(null, "replace");
+  renderMembers();
+  openMembersPage();
+});
 byId("navOrganization").addEventListener("click", () => {
   state.selectedMemberLogin = null;
   state.personHistory = { ...state.personHistory, login: null, data: null, loading: false, error: null, selectedDate: null };
@@ -2799,10 +3247,6 @@ all("[data-health-scroll]").forEach((button) => button.addEventListener("click",
   setActiveNav("navHealth");
   byId(button.dataset.healthScroll).scrollIntoView({ behavior: "smooth", block: "start" });
 }));
-all("[data-organization-scroll]").forEach((button) => button.addEventListener("click", () => {
-  setActiveNav("navOrganization");
-  byId(button.dataset.organizationScroll).scrollIntoView({ behavior: "smooth", block: "start" });
-}));
 byId("methodologyDialog").addEventListener("close", updateActiveNavFromScroll);
 let scrollSpyFrame = null;
 window.addEventListener("scroll", () => {
@@ -2825,6 +3269,10 @@ byId("membersGrid").addEventListener("click", (event) => {
   const button = event.target.closest("[data-member-login]");
   if (!button) return;
   selectMember(button.dataset.memberLogin, { historyMode: "push" });
+});
+byId("personDashboardBack").addEventListener("click", () => {
+  selectMember(null, { historyMode: "push" });
+  byId("organizationPage").scrollTo({ top: 0, behavior: "smooth" });
 });
 byId("repositoryRows").addEventListener("click", (event) => {
   const button = event.target.closest("[data-repository-name]");
@@ -2862,10 +3310,15 @@ if (!hydrateReportCache()) render();
 populateTimezoneOptions(state.testHealthAudit.schedule.timezone, "testHealthAuditTimezone");
 Promise.allSettled([
   loadPolicy(), loadLatestSnapshot({ fallbackToLatest: true }), loadLatestTestHealth(), loadLatestContainerSecurity(),
-  loadSchedule(), loadBacklogCalendar(), loadTestHealthAuditStatus({ syncEditor: true }), loadContainerScanStatus({ syncEditor: true }), loadAdminSession()
+  loadSchedule(), loadBacklogCalendar(), loadTeamForecasts(), loadTestHealthAuditStatus({ syncEditor: true }), loadContainerScanStatus({ syncEditor: true }), loadAdminSession()
 ]);
 syncDedicatedPageFromLocation();
 setInterval(() => loadLatestTestHealth({ silent: true }), CI_REFRESH_INTERVAL);
 setInterval(() => loadLatestSnapshot({ silent: true }), BACKLOG_SNAPSHOT_POLL_INTERVAL);
 setInterval(() => loadTestHealthAuditStatus(), TEST_HEALTH_AUDIT_POLL_INTERVAL);
 setInterval(() => loadContainerScanStatus(), CONTAINER_SCAN_POLL_INTERVAL);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  loadContainerScanStatus({ silent: true });
+  loadLatestContainerSecurity({ silent: true });
+});

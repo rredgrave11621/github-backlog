@@ -50,6 +50,7 @@ test("compares report identity without reacting to loader metadata", () => {
   assert.equal(sameReport(snapshot, { ...snapshot, snapshot: { loadedAt: "later" } }), true);
   assert.equal(sameReport(snapshot, { ...snapshot, generatedAt: "2026-10-08T03:00:00.000Z" }), false);
   assert.equal(sameReport(snapshot, { ...snapshot, org: "other" }), false);
+  assert.equal(sameReport(snapshot, { ...snapshot, teamPreferencesUpdatedAt: "2026-10-08T03:00:00.000Z" }), false);
 });
 
 test("fails closed when browser storage rejects a quota write", () => {

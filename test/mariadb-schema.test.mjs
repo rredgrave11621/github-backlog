@@ -36,6 +36,22 @@ test("person history migration stores compact per-refresh score and severity sum
   assert.match(schema, /INSERT IGNORE INTO person_backlog_run_summaries/);
 });
 
+test("member primary-team migration stores only an optional deterministic grouping override", async () => {
+  const path = fileURLToPath(new URL("../db/migrations/020_member_primary_teams.sql", import.meta.url));
+  const schema = await readFile(path, "utf8");
+  assert.match(schema, /ADD COLUMN primary_team_slug VARCHAR\(100\) NULL/);
+  assert.match(schema, /ix_google_chat_recipients_primary_team/);
+  assert.doesNotMatch(schema, /token|password|secret/i);
+});
+
+test("CI team alias migration moves saved primary overrides to SRE", async () => {
+  const path = fileURLToPath(new URL("../db/migrations/021_merge_ci_team_into_sre.sql", import.meta.url));
+  const schema = await readFile(path, "utf8");
+  assert.match(schema, /SET primary_team_slug = 'sre'/);
+  assert.match(schema, /WHERE primary_team_slug = 'ci'/);
+  assert.doesNotMatch(schema, /DELETE|DROP|token|password|secret/i);
+});
+
 test("bot activity migration adds sortable normalized counters without storing comment bodies", async () => {
   const path = fileURLToPath(new URL("../db/migrations/003_bot_activity.sql", import.meta.url));
   const schema = await readFile(path, "utf8");

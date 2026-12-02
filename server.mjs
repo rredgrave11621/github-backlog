@@ -14,8 +14,8 @@ import {
 import { getAdminSession, loginAdmin, logoutAdmin, setupAdmin } from "./lib/admin-auth.mjs";
 import { summarizePeople } from "./lib/summaries.mjs";
 import { loadLatestSnapshot, loadSnapshotHistory } from "./lib/snapshot-store.mjs";
-import { buildMonthlyBacklogCalendar, calendarQueryWindow, validateCalendarRequest } from "./lib/backlog-calendar.mjs";
-import { buildMonthlyPersonHistory, personHistoryQueryWindow } from "./lib/person-history.mjs";
+import { buildBacklogCalendar, calendarQueryWindow, validateCalendarRequest } from "./lib/backlog-calendar.mjs";
+import { buildPersonHistory, personHistoryQueryWindow } from "./lib/person-history.mjs";
 import { publicPolicy } from "./lib/policy.mjs";
 import { loadLatestTestHealth } from "./lib/repo-test-health-store.mjs";
 import {
@@ -48,8 +48,10 @@ import {
 import {
   listGoogleChatDeliveries,
   listGoogleChatRecipients,
+  listMemberTeamPreferences,
   saveGoogleChatRecipients
 } from "./lib/google-chat-delivery-store.mjs";
+import { applyMemberTeamPreferences } from "./lib/member-teams.mjs";
 import {
   buildGmailManagerSummaryMessage,
   buildGmailPersonBacklogMessage,
@@ -64,11 +66,13 @@ import {
 } from "./lib/gmail.mjs";
 import {
   loadBacklogSummaryHistoryFromMariaDb,
+  loadOrganizationPersonBacklogHistoryFromMariaDb,
   loadPersonBacklogHistoryFromMariaDb,
   listOrganizationsFromMariaDb,
   loadDeliveryScheduleFromMariaDb,
   saveDeliveryScheduleToMariaDb
 } from "./lib/mariadb-report-store.mjs";
+import { buildTeamForecasts } from "./lib/team-forecasts.mjs";
 import {
   acknowledgementHours,
   loadAcknowledgementSecret,
@@ -112,7 +116,7 @@ function json(response, status, payload, headers = {}) {
 }
 
 function reportEtag(kind, report) {
-  const identity = `${kind}:${report?.org || ""}:${report?.generatedAt || ""}`;
+  const identity = `${kind}:${report?.org || ""}:${report?.generatedAt || ""}:${report?.teamPreferencesUpdatedAt || ""}`;
   const digest = createHash("sha256").update(identity).digest("base64url").slice(0, 20);
   return `"${digest}"`;
 }
@@ -486,10 +490,45 @@ const server = createServer(async (request, response) => {
         dataDirectory
       });
       if (!snapshot) return json(response, 404, { error: "No collected snapshot found." });
-      return sendReport(request, response, snapshot, "snapshot");
+      const preferences = await listMemberTeamPreferences(snapshot.org).catch(() => []);
+      return sendReport(request, response, applyMemberTeamPreferences(snapshot, preferences), "snapshot");
     } catch (error) {
       return json(response, 500, {
         error: error instanceof Error ? error.message : "Unable to load the collected snapshot."
+      });
+    }
+  }
+
+  if (url.pathname === "/api/snapshot/team-forecasts") {
+    try {
+      const org = url.searchParams.get("org")?.trim() || "";
+      const timeZone = url.searchParams.get("timezone")?.trim() || "UTC";
+      const snapshot = await loadLatestSnapshot({ org, dataDirectory });
+      if (!snapshot) return json(response, 404, { error: "No collected snapshot found." });
+      const preferences = await listMemberTeamPreferences(snapshot.org).catch(() => []);
+      const classified = applyMemberTeamPreferences(snapshot, preferences);
+      const anchor = new Date(classified.generatedAt);
+      const observations = await loadOrganizationPersonBacklogHistoryFromMariaDb({
+        org: classified.org,
+        since: new Date(anchor.getTime() - 30 * 86_400_000),
+        until: new Date(anchor.getTime() + 86_400_000),
+        limit: 100_000
+      });
+      return sendReport(request, response, {
+        org: classified.org,
+        generatedAt: classified.generatedAt,
+        teamPreferencesUpdatedAt: classified.teamPreferencesUpdatedAt,
+        timeZone,
+        teams: buildTeamForecasts({
+          observations,
+          members: classified.members,
+          people: classified.people,
+          timeZone
+        })
+      }, "team-forecasts");
+    } catch (error) {
+      return json(response, 400, {
+        error: error instanceof Error ? error.message : "Unable to build team forecasts."
       });
     }
   }
@@ -499,23 +538,26 @@ const server = createServer(async (request, response) => {
       const org = url.searchParams.get("org")?.trim() || "";
       const calendarRequest = validateCalendarRequest({
         month: url.searchParams.get("month")?.trim(),
-        timeZone: url.searchParams.get("timezone")?.trim() || "UTC"
+        timeZone: url.searchParams.get("timezone")?.trim() || "UTC",
+        view: url.searchParams.get("view")?.trim() || "monthly"
       });
-      const window = calendarQueryWindow(calendarRequest.month);
+      const window = calendarQueryWindow(calendarRequest.month, calendarRequest.view);
+      const historyLimit = calendarRequest.view === "yearly" ? 100_000 : calendarRequest.view === "quarterly" ? 30_000 : 10_000;
       let observations = await loadBacklogSummaryHistoryFromMariaDb({
         org,
         since: window.since,
-        until: window.until
+        until: window.until,
+        limit: historyLimit
       });
       if (!observations.length && !mariaDbConfigured()) {
-        observations = (await loadSnapshotHistory({ org, limit: 10_000, dataDirectory }))
+        observations = (await loadSnapshotHistory({ org, limit: historyLimit, dataDirectory }))
           .filter((snapshot) => {
             const generatedAt = Date.parse(snapshot.generatedAt);
             return generatedAt >= window.since.getTime() && generatedAt < window.until.getTime();
           })
           .map((snapshot) => ({ generatedAt: snapshot.generatedAt, summary: snapshot.summary }));
       }
-      return json(response, 200, buildMonthlyBacklogCalendar(observations, calendarRequest));
+      return json(response, 200, buildBacklogCalendar(observations, calendarRequest));
     } catch (error) {
       return json(response, 400, {
         error: error instanceof Error ? error.message : "Unable to build the backlog calendar."
@@ -531,12 +573,14 @@ const server = createServer(async (request, response) => {
       if (!/^[A-Za-z0-9-]{1,39}$/.test(login)) throw new Error("A valid GitHub login is required.");
       const requestOptions = validateCalendarRequest({
         month: url.searchParams.get("month")?.trim(),
-        timeZone: url.searchParams.get("timezone")?.trim() || "UTC"
+        timeZone: url.searchParams.get("timezone")?.trim() || "UTC",
+        view: url.searchParams.get("view")?.trim() || "monthly"
       });
-      const window = personHistoryQueryWindow(requestOptions.month);
-      let observations = await loadPersonBacklogHistoryFromMariaDb({ org, login, ...window });
+      const window = personHistoryQueryWindow(requestOptions.month, requestOptions.view);
+      const historyLimit = requestOptions.view === "yearly" ? 100_000 : requestOptions.view === "quarterly" ? 30_000 : 10_000;
+      let observations = await loadPersonBacklogHistoryFromMariaDb({ org, login, ...window, limit: historyLimit });
       if (!observations.length) {
-        const snapshots = await loadSnapshotHistory({ org, limit: 2_000, dataDirectory });
+        const snapshots = await loadSnapshotHistory({ org, limit: historyLimit, dataDirectory });
         observations = snapshots.flatMap((snapshot) => {
           const generatedAt = Date.parse(snapshot.generatedAt);
           if (generatedAt < window.since.getTime() || generatedAt >= window.until.getTime()) return [];
@@ -562,7 +606,7 @@ const server = createServer(async (request, response) => {
       return json(response, 200, {
         org,
         login,
-        ...buildMonthlyPersonHistory(observations, requestOptions)
+        ...buildPersonHistory(observations, requestOptions)
       });
     } catch (error) {
       return json(response, 400, {
@@ -1030,7 +1074,7 @@ const server = createServer(async (request, response) => {
   }
 
   const normalizedPath = url.pathname === "/" ? "/" : url.pathname.replace(/\/+$/, "");
-  const dashboardRoutes = new Set(["/", "/organization", "/repository-health", "/settings"]);
+  const dashboardRoutes = new Set(["/", "/members", "/organization", "/repository-health", "/settings"]);
   const requested = dashboardRoutes.has(normalizedPath)
     ? "index.html"
     : normalizedPath === "/acknowledge" ? "acknowledge.html" : normalizedPath.slice(1);

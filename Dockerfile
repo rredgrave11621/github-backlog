@@ -1,7 +1,7 @@
 FROM node:20-bookworm-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates gh tini \
+    && apt-get install -y --no-install-recommends ca-certificates gh python3 tini \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -13,6 +13,7 @@ COPY --chown=node:node package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY --chown=node:node server.mjs ./
 COPY --chown=node:node lib ./lib
+COPY --chown=node:node models ./models
 COPY --chown=node:node db ./db
 COPY --chown=node:node public ./public
 COPY --chown=node:node scripts ./scripts

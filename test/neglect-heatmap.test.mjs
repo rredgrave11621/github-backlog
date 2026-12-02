@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { buildMonthlyBacklogCalendar, severityActionCounts } from "../lib/backlog-calendar.mjs";
+import { buildBacklogCalendar, buildMonthlyBacklogCalendar, calendarQueryWindow, severityActionCounts } from "../lib/backlog-calendar.mjs";
 
 test("monthly backlog calendar keeps the latest daily observation in the selected timezone", () => {
   const calendar = buildMonthlyBacklogCalendar([
@@ -46,6 +46,49 @@ test("severity counts derive WARN deterministically from all accountability acti
   }), { new: 5, warn: 8, crit: 7, nuke: 3, total: 23, score: 440 });
 });
 
+test("organization calendar forecasts from daily score history including month lookback", () => {
+  const calendar = buildMonthlyBacklogCalendar([
+    { generatedAt: "2026-10-30T12:00:00Z", summary: { totalActions: 4, neglectScore: 100 } },
+    { generatedAt: "2026-10-31T12:00:00Z", summary: { totalActions: 4, neglectScore: 110 } },
+    { generatedAt: "2026-11-01T12:00:00Z", summary: { totalActions: 5, neglectScore: 120 } }
+  ], { month: "2026-11", timeZone: "UTC" });
+
+  assert.equal(calendar.observedDays, 1);
+  assert.equal(calendar.forecast.available, true);
+  assert.equal(calendar.forecast.slopePerDay, 10);
+  assert.equal(calendar.forecast.projectedScore, 190);
+  assert.equal(calendar.forecast.direction, "increase");
+});
+
+test("quarterly backlog calendar aggregates observed days into weekly daily averages", () => {
+  const calendar = buildBacklogCalendar([
+    { generatedAt: "2026-01-05T12:00:00Z", summary: { totalActions: 10, newActions: 2, criticalActions: 2, nukeActions: 2, neglectScore: 100 } },
+    { generatedAt: "2026-01-06T12:00:00Z", summary: { totalActions: 20, newActions: 4, criticalActions: 4, nukeActions: 4, neglectScore: 200 } }
+  ], { month: "2026-02", timeZone: "UTC", view: "quarterly" });
+
+  assert.equal(calendar.view, "quarterly");
+  assert.equal(calendar.period.startDate, "2026-01-01");
+  assert.equal(calendar.period.endDate, "2026-03-31");
+  assert.equal(calendar.days.length, 90);
+  const week = calendar.weeks.find((entry) => entry.startDate === "2026-01-05");
+  assert.equal(week.observedDays, 2);
+  assert.equal(week.total, 15);
+  assert.equal(week.new, 3);
+  assert.equal(week.score, 150);
+});
+
+test("yearly backlog calendar exposes every day and requests the full annual query window", () => {
+  const calendar = buildBacklogCalendar([], { month: "2026-11", timeZone: "UTC", view: "yearly" });
+  const window = calendarQueryWindow("2026-11", "yearly");
+
+  assert.equal(calendar.view, "yearly");
+  assert.equal(calendar.period.startDate, "2026-01-01");
+  assert.equal(calendar.period.endDate, "2026-12-31");
+  assert.equal(calendar.days.length, 365);
+  assert.equal(window.since.toISOString(), "2025-12-11T00:00:00.000Z");
+  assert.equal(window.until.toISOString(), "2027-01-03T00:00:00.000Z");
+});
+
 test("neglect report exposes a month grid and daily severity datapoints", async () => {
   const [html, script, styles, server] = await Promise.all([
     readFile(fileURLToPath(new URL("../public/index.html", import.meta.url)), "utf8"),
@@ -57,10 +100,19 @@ test("neglect report exposes a month grid and daily severity datapoints", async 
   assert.match(html, /id="calendarHeatmapDays"/);
   assert.match(html, /id="calendarPreviousMonth"/);
   assert.match(html, /id="calendarNextMonth"/);
+  assert.match(html, /data-calendar-view="monthly"/);
+  assert.match(html, /data-calendar-view="quarterly"/);
+  assert.match(html, /data-calendar-view="yearly"/);
+  assert.match(html, /id="orgScoreForecast"/);
+  assert.match(html, /id="orgForecastScore"/);
   assert.match(script, /function renderBacklogCalendar\(\)/);
+  assert.match(script, /function renderOrganizationForecast\(\)/);
   assert.match(script, /calendarSeverities = \["new", "warn", "crit", "nuke"\]/);
   assert.match(script, /data-calendar-severity/);
+  assert.match(script, /function renderYearlyCalendar/);
   assert.match(styles, /\.calendar-matrix \{ --calendar-days: 31;/);
+  assert.match(styles, /\.yearly-calendar-matrix/);
   assert.match(styles, /\.matrix-cell\.heat-6/);
   assert.match(server, /url\.pathname === "\/api\/snapshot\/calendar"/);
+  assert.match(server, /buildBacklogCalendar\(observations, calendarRequest\)/);
 });

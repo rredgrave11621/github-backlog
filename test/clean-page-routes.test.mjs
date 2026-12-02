@@ -14,6 +14,6 @@ test("dedicated dashboard pages use clean paths with direct-load server fallback
   assert.match(script, /url\.pathname = open \? `\/\$\{page\}` : "\/"/);
   assert.match(script, /function dedicatedPageFromLocation\(\)/);
   assert.doesNotMatch(script, /url\.hash = page/);
-  assert.match(server, /new Set\(\["\/", "\/organization", "\/repository-health", "\/settings"\]\)/);
+  assert.match(server, /new Set\(\["\/", "\/members", "\/organization", "\/repository-health", "\/settings"\]\)/);
   assert.match(server, /dashboardRoutes\.has\(normalizedPath\)/);
 });

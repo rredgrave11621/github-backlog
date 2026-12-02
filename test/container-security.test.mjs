@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import {
   riskFromCounts,
   mergeContainerImageResults,
@@ -99,4 +100,16 @@ test("container scan cooldown is configurable and selects only the oldest expire
   assert.equal(due.packageName, "due");
   assert.equal(selectDueContainerImage([{ packageName: "fresh", scannedAt: "2026-11-23T08:00:00Z" }], 12, new Map(), reference), null);
   assert.throws(() => validateContainerScanSchedule({ enabled: true, cooldownHours: 0 }), /1 to 168 hours/);
+});
+
+test("dashboard synchronizes each newly persisted image result", async () => {
+  const [appSource, storeSource] = await Promise.all([
+    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+    readFile(new URL("../lib/container-security-store.mjs", import.meta.url), "utf8")
+  ]);
+  assert.match(storeSource, /latestResult/);
+  assert.match(storeSource, /container_image_current/);
+  assert.match(appSource, /latestResultChanged/);
+  assert.match(appSource, /visibilitychange/);
+  assert.match(appSource, /loadLatestContainerSecurity\(\{ silent: true, org \}\)/);
 });

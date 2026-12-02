@@ -10,7 +10,8 @@ function validReport(report, org = "") {
 export function sameReport(left, right) {
   return Boolean(left && right
     && String(left.org || "").toLowerCase() === String(right.org || "").toLowerCase()
-    && left.generatedAt === right.generatedAt);
+    && left.generatedAt === right.generatedAt
+    && (left.teamPreferencesUpdatedAt || null) === (right.teamPreferencesUpdatedAt || null));
 }
 
 export function readReportCache(storage, {

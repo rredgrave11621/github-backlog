@@ -1,4 +1,4 @@
-# Personal neglect history and seven-day forecast
+# Personal and organization neglect forecasts
 
 Backlog Atlas gives each visible organization member a dedicated dashboard at:
 
@@ -7,6 +7,8 @@ Backlog Atlas gives each visible organization member a dedicated dashboard at:
 ```
 
 The dashboard combines the current deterministic backlog with a daily score/severity heat map and a seven-day neglect-score projection. The history selection, scoring, and forecast are code-driven. No LLM participates in any calculation.
+
+The main overview applies the same calculation directly to the organization's daily total neglect scores. It does not sum or average the member projections. The organization score card keeps the latest snapshot-to-snapshot delta and displays the separate seven-day projection, expected point change, direction, and confidence beneath it.
 
 ## What the forecast means
 
@@ -207,10 +209,17 @@ Every cell is the latest successful observation for that person on that local da
 
 ## Implementation map
 
-- `lib/person-history.mjs`: daily selection, regression, projection, direction, and confidence
+- `models/neglect_score/config.py`: model thresholds and production defaults
+- `models/neglect_score/regression.py`: observation parsing and OLS fitting
+- `models/neglect_score/predictor.py`: projection policy and API result contract
+- `models/neglect_score/cli.py`: JSON process interface
+- `models/neglect_score_forecast.py`: backward-compatible Python entry point
+- `lib/neglect-score-model.mjs`: JSON runtime bridge between Node.js and Python
+- `lib/person-history.mjs`: personal daily selection and period aggregation
 - `lib/mariadb-report-store.mjs`: per-refresh persistence and history loading
 - `db/migrations/019_person_backlog_history.sql`: schema and historical backfill
 - `server.mjs`: read-only person-history API
 - `public/app.js`: dashboard state, heat map, and forecast presentation
-- `test/person-history.test.mjs`: deterministic regression and API contract tests
+- `models/tests/test_neglect_score_forecast.py`: Python model unit tests
+- `test/person-history.test.mjs`: Node.js bridge and API contract tests
 

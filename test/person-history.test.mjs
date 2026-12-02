@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { buildMonthlyPersonHistory, personHistoryQueryWindow } from "../lib/person-history.mjs";
+import { buildMonthlyPersonHistory, buildPersonHistory, personHistoryQueryWindow } from "../lib/person-history.mjs";
 
 test("personal history keeps the latest observation per local day and forecasts deterministically", () => {
   const observations = [
@@ -39,10 +39,45 @@ test("personal history query includes forecast lookback before the selected mont
   assert.equal(window.until.toISOString(), "2026-12-03T00:00:00.000Z");
 });
 
+test("personal quarterly history aggregates saved daily values into weekly averages", () => {
+  const result = buildPersonHistory([
+    { generatedAt: "2026-01-05T12:00:00Z", summary: { neglectScore: 100, totalActions: 10, warnActions: 4, nukeActions: 2 } },
+    { generatedAt: "2026-01-06T12:00:00Z", summary: { neglectScore: 200, totalActions: 20, warnActions: 8, nukeActions: 4 } }
+  ], { month: "2026-02", timeZone: "UTC", view: "quarterly" });
+
+  assert.equal(result.view, "quarterly");
+  assert.equal(result.days.length, 90);
+  assert.deepEqual(result.period, { startDate: "2026-01-01", endDate: "2026-03-31" });
+  const week = result.weeks.find((entry) => entry.startDate === "2026-01-05");
+  assert.equal(week.observedDays, 2);
+  assert.equal(week.score, 150);
+  assert.equal(week.total, 15);
+  assert.equal(week.warn, 6);
+});
+
+test("personal yearly history returns a daily grid for the selected year", () => {
+  const result = buildPersonHistory([], { month: "2026-11", timeZone: "UTC", view: "yearly" });
+  const window = personHistoryQueryWindow("2026-11", "yearly");
+
+  assert.equal(result.view, "yearly");
+  assert.equal(result.days.length, 365);
+  assert.deepEqual(result.period, { startDate: "2026-01-01", endDate: "2026-12-31" });
+  assert.equal(window.since.toISOString(), "2025-12-11T00:00:00.000Z");
+  assert.equal(window.until.toISOString(), "2027-01-03T00:00:00.000Z");
+});
+
 test("server exposes deterministic person history without an LLM", async () => {
-  const server = await readFile(fileURLToPath(new URL("../server.mjs", import.meta.url)), "utf8");
+  const [server, html, script] = await Promise.all([
+    readFile(fileURLToPath(new URL("../server.mjs", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/index.html", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/app.js", import.meta.url)), "utf8")
+  ]);
   assert.match(server, /url\.pathname === "\/api\/snapshot\/person-history"/);
   assert.match(server, /loadPersonBacklogHistoryFromMariaDb/);
-  assert.match(server, /buildMonthlyPersonHistory/);
+  assert.match(server, /buildPersonHistory/);
   assert.doesNotMatch(server, /person-history[\s\S]{0,800}summarizePeople/);
+  assert.match(html, /data-person-history-view="monthly"/);
+  assert.match(html, /data-person-history-view="quarterly"/);
+  assert.match(html, /data-person-history-view="yearly"/);
+  assert.match(script, /function changePersonHistoryPeriod/);
 });

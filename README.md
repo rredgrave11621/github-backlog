@@ -2,7 +2,7 @@
 
 A scheduled GitHub accountability tool that generates a per-person backlog report, a repository test-health audit, and a deterministic GHCR vulnerability inventory. MariaDB is the operational report index; immutable JSON and Markdown remain the audit/export format.
 
-All collection, ownership, age calculation, GHOST detection, scoring, and test-health classification are deterministic Node.js code. The optional model is isolated to human-facing EN+VI summaries; it never decides what counts or whether tests execute.
+Collection, ownership, age calculation, GHOST detection, scoring, and test-health classification remain deterministic application logic. Neglect-score forecasting is implemented as a deterministic Python model behind a small Node.js JSON bridge, so future prediction models can evolve in Python without changing the dashboard APIs.
 
 ## Contents
 
@@ -194,6 +194,8 @@ Completed cycles are written in one transaction. Exact report payloads are store
 
 Selecting an active member opens a dedicated Organization sub-dashboard rather than a modal. It shows current accountability metrics, issue/PR/review details, and a monthly matrix containing daily neglect score plus NEW, WARN, CRIT, and NUKE action counts. Each day uses that person's latest successful local-time observation. The seven-day trend uses ordinary least squares over at most the latest 14 observed daily scores, requires at least three days, reports the fitted R² as confidence evidence, and is deliberately labeled as a projection. No LLM participates in history selection or forecasting.
 
+The main organization score card uses the same deterministic regression against organization-level daily scores. It displays the projected score in seven days, projected point change, direction, and confidence separately from the existing latest-snapshot delta.
+
 Backlog collection can run every 15 minutes, but the normalized `backlog_items` and `accountability_actions` representation is a derived search index rather than the source of truth. One detailed checkpoint is retained per organization per UTC day; every intervening collection remains available as an exact compressed report. This avoids indexing the same open issue or PR roughly 96 times per day without reducing report resolution.
 
 Existing installations can migrate losslessly in resumable batches:
@@ -243,6 +245,7 @@ Important endpoints:
 | `GET` | `/api/snapshot/latest?org=ORG` | Latest backlog plus recalculated metrics and trends |
 | `GET` | `/api/snapshot/calendar?org=ORG&month=YYYY-MM&timezone=TZ` | Organization daily severity history |
 | `GET` | `/api/snapshot/person-history?org=ORG&login=USER&month=YYYY-MM&timezone=TZ` | Daily personal score/severity history and deterministic seven-day trend |
+| `GET` | `/api/snapshot/team-forecasts?org=ORG&timezone=TZ` | Current-roster team totals and deterministic seven-day trends |
 | `GET` | `/api/test-health/latest?org=ORG` | Latest strict three-way test audit |
 | `GET/POST` | `/api/test-health/audit?org=ORG` | Read audit status or queue an admin-only manual audit |
 | `PUT` | `/api/test-health/audit/schedule?org=ORG` | Save the admin-only daily time/timezone schedule |
@@ -418,7 +421,15 @@ For NEW issues and authored PRs, age starts at `created_at`; after the grace win
 
 ## Organization member directory
 
-The dashboard’s **People** navigation opens a separate organization directory. It lists every member returned by `GET /orgs/{org}/members`, joins members to their deterministic stale-action count and neglect score, and keeps zero-backlog members visible.
+The dashboard’s top-level **Members** navigation opens `/members`, a directory separate from the repository-focused **Organization** page. It lists every member returned by `GET /orgs/{org}/members`, joins members to their deterministic stale-action count and neglect score, and keeps zero-backlog members visible. Personal dashboards use `/members?person=LOGIN`; older organization person links are normalized to this route. During the same collection, Backlog Atlas reads every token-visible organization team and `GET /orgs/{org}/teams/{team_slug}/members`. The directory groups members by one primary display team while retaining all visible memberships on each member card.
+
+Primary-team selection is deterministic and does not use prediction: an administrator override wins; otherwise the first visible GitHub team in name/slug order is used; a member with no visible evidence is placed in **Unassigned**. Administrators can choose or clear the override under **Settings → Member teams, roles & delivery identities**. Clearing it restores automatic grouping. The override stores only a team slug in `google_chat_recipients.primary_team_slug`; GitHub remains the source of truth for the complete multi-team membership list. If the token cannot enumerate a team, the snapshot marks team evidence incomplete instead of guessing a classification.
+
+For Backlog Atlas categorization, the token-visible GitHub `CI` team is treated as an alias of `SRE`. CI memberships and saved CI primary overrides appear under SRE, duplicate CI/SRE memberships collapse to one association, and CI is not rendered as a separate dashboard or settings category. The alias behaves like a normal membership and does not automatically make SRE primary; the standard administrator-override-then-alphabetical selection still applies. This display rule does not rename or delete the actual GitHub team.
+
+The directory renders compact, collapsible team summaries ordered by current neglect score. A member appears in the **Primary members** section of their selected display team and also appears in the **Secondary members** section of every other GitHub team they belong to; each occurrence retains the member’s individual neglect score. The summary’s total, actions, and seven-day projection remain primary-roster-only so a multi-team member is never double-counted in organization accountability totals. The subtitle also reports linked points across primary and secondary associations as contextual—not additive—risk.
+
+The projection aggregates each member’s latest daily score under the **current** primary-team roster and passes those daily totals through the same deterministic Python ordinary-least-squares model used by the organization and personal dashboards. It requires at least three observed days; it does not attempt to infer historical team membership.
 
 For each member, the collector checks organization contribution activity over the previous 365 days. A member with no observed organization commits, issues, pull requests, reviews, or collected human comments is temporarily hidden until activity returns. If GitHub does not expose enough activity evidence, the status is `unknown` and the member remains visible.
 
@@ -448,7 +459,7 @@ Repository trees, CI files, workflow runs, jobs, and individual runner steps are
 
 Strict evidence mode is the default. If any repository tree, CI file, workflow metadata, run, or job evidence required for classification cannot be read, the cycle fails without writing a guessed three-way report.
 
-The latest deterministic test-health JSON is available from `GET /api/test-health/latest` after the first full cycle. The dashboard exposes three filters (`Runs in CI`, `Tests not running`, `No tests`) and shows, per repository, detected suite kinds and file paths, CI configuration and command evidence, observed runner steps, and the deterministic reason for the classification.
+The latest deterministic test-health JSON is available from `GET /api/test-health/latest` after the first full cycle. The dashboard exposes three filters (`Runs in CI`, `Tests not integrated`, `No tests`) and shows, per repository, detected suite kinds and file paths, CI configuration and command evidence, observed runner steps, and the deterministic reason for the classification.
 
 ## Scheduled delivery configuration
 
@@ -524,7 +535,8 @@ Compose sets `DELIVERY_SETTINGS_ADMIN_REQUIRED=true`. Google Chat and Gmail cred
 
 ## Development and verification
 
-Node.js 18 or newer is required for running outside Docker.
+Node.js 18 or newer and Python 3 are required for running outside Docker. The
+Docker image installs both runtimes automatically.
 
 ```bash
 npm install
@@ -556,14 +568,15 @@ Available commands:
 | `npm run db:import` | Import valid JSON history idempotently |
 | `npm run db:init` | Migrate and import |
 | `npm run check` | Parse-check the server, libraries, scripts, and browser JavaScript |
-| `npm test` | Run the deterministic Node test suite |
+| `npm run test:model` | Run the Python prediction-model unit tests |
+| `npm test` | Run the Python model tests and deterministic Node.js test suite |
 
 ## Project layout
 
 ```text
 backlog-atlas/
 ├── compose.yaml                    # Packaged multi-container runtime
-├── Dockerfile                      # Shared Node image for app and workers
+├── Dockerfile                      # Shared Node.js + Python image for app and workers
 ├── server.mjs                      # HTTP server, API routing, static files
 ├── config/
 │   └── backlog-policy.json         # Severity, GHOST, repo, and test rules
@@ -572,6 +585,7 @@ backlog-atlas/
 │   ├── styles.css                  # Responsive visual system
 │   └── app.js                      # Client state, rendering, API calls
 ├── lib/
+│   ├── neglect-score-model.mjs     # Node.js-to-Python prediction bridge
 │   ├── github-backlog.mjs          # GitHub backlog/member collector
 │   ├── repository-ownership.mjs    # Token-visible admins and teams
 │   ├── report-core.mjs             # Person aggregation and trends
@@ -585,6 +599,10 @@ backlog-atlas/
 │   ├── priority-reminders.mjs      # Work-window slots and item selection
 │   ├── gmail.mjs                   # Gmail SMTP storage, formatting, and delivery
 │   └── admin-auth.mjs              # Admin credentials and sessions
+├── models/
+│   ├── neglect_score/              # Config, regression, predictor, and CLI
+│   ├── neglect_score_forecast.py   # Compatibility model entry point
+│   └── tests/                      # Python model unit tests
 ├── scripts/
 │   ├── run-cycle.mjs               # Full two-report orchestrator
 │   ├── backlog-refresh.mjs         # 15-minute/on-demand worker
