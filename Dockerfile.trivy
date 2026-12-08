@@ -21,4 +21,4 @@ RUN mkdir -p /app/.cache/trivy && chown -R node:node /app/.cache
 
 USER node
 ENTRYPOINT ["tini", "--"]
-CMD ["node", "scripts/container-security-worker.mjs"]
+CMD ["node", "scripts/container-security-worker.js"]

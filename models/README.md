@@ -18,7 +18,7 @@ forecast lookback and days after the requested period are excluded. Unobserved
 days stay missing rather than being counted as zero in a weekly average.
 
 The dashboard calls `python3 -B -m models.analytics` via
-`lib/python-analytics.mjs` with JSON on stdin. The bridge starts one asynchronous
+`lib/python-analytics.js` with JSON on stdin. The bridge starts one asynchronous
 process per analytics request (including a single process for all team
 forecasts), uses `PYTHON_BIN` if set, and times out after
 `PYTHON_MODEL_TIMEOUT_MS` (default: 10,000 ms). Python needs IANA timezone

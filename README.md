@@ -83,8 +83,8 @@ One scheduled or manual backlog refresh flows through the system as follows:
 
 1. `backlog-refresh` combines the default `GITHUB_ORG` with organizations registered in the UI.
 2. It checks GitHub's current core and Search API budgets. If the configured reserves would be crossed, it waits for reset instead of publishing a partial result.
-3. `lib/github-backlog.mjs` enumerates repositories, token-visible members, assigned issues, authored PRs, pending review requests, comments, reviews, and timeline evidence through `gh api`.
-4. `lib/repository-ownership.mjs` adds token-visible direct repository admins and organization team assignments. Missing GitHub permission becomes explicit `unavailable` evidence, not a guessed owner.
+3. `lib/github-backlog.js` enumerates repositories, token-visible members, assigned issues, authored PRs, pending review requests, comments, reviews, and timeline evidence through `gh api`.
+4. `lib/repository-ownership.js` adds token-visible direct repository admins and organization team assignments. Missing GitHub permission becomes explicit `unavailable` evidence, not a guessed owner.
 5. Deterministic code assigns accountable people, computes age/severity, finds the last human interaction, counts configured bot activity, marks GHOST items, and calculates scores.
 6. The valid snapshot is written atomically with mode `0600` and indexed in MariaDB. A failed refresh leaves the last valid snapshot untouched.
 7. The browser polls for a newer snapshot every minute and rerenders when one appears.
@@ -106,7 +106,7 @@ The five-minute `ci-refresh` component is intentionally cheaper and answers only
 
 ### Read and delivery path
 
-`server.mjs` loads the newest valid report across MariaDB and immutable files, exposes it through `/api`, and serves the dependency-free UI in `public/`. The browser never calls GitHub directly.
+`server.js` loads the newest valid report across MariaDB and immutable files, exposes it through `/api`, and serves the dependency-free UI in `public/`. The browser never calls GitHub directly.
 
 The notification worker reads the schedule, member roles, recipient mappings, and reminder-event ledger from MariaDB, private Google Chat and Gmail credentials from `backlog-data`, and the latest reports from the shared report loaders. Administrators explicitly classify mapped members as `developer` or `manager`; Backlog Atlas does not infer employment roles from GitHub permissions. When weekly delivery is due and the backlog is fresh, Google Chat receives its organization message, leaderboard, and mapped per-person thread. Enabled developer work emails receive one personal report card: all severity and work-type totals followed by NUKE and CRIT actions ranked by points. Enabled manager work emails receive two separate messages: the organization member ranking with exactly one highest-scoring item per person, plus the manager's own personal report card. A manager with no open actions still receives a zero-action all-clear personal card. Gmail is weekly-only and never receives priority reminders or acknowledgement lifecycle mail. Google Chat handles the continuous reminder stream. Unique delivery keys and persisted send history prevent duplicates after restarts.
 
@@ -540,6 +540,9 @@ required for running outside Docker. npm
 rejects installs on older Node.js runtimes, and `.nvmrc` selects Node 20 for
 local development. The Docker image installs both runtimes automatically.
 
+Node.js source files use the `.js` extension and ES module syntax
+(`"type": "module"` in `package.json`). The dashboard entry point is `server.js`.
+
 ```bash
 npm install
 npm start
@@ -584,7 +587,7 @@ This split lets analytics evolve without a data migration or a dashboard rewrite
 backlog-atlas/
 ├── compose.yaml                    # Packaged multi-container runtime
 ├── Dockerfile                      # Shared Node.js + Python image for app and workers
-├── server.mjs                      # HTTP server, API routing, static files
+├── server.js                      # HTTP server, API routing, static files
 ├── config/
 │   └── backlog-policy.json         # Severity, GHOST, repo, and test rules
 ├── public/
@@ -592,33 +595,33 @@ backlog-atlas/
 │   ├── styles.css                  # Responsive visual system
 │   └── app.js                      # Client state, rendering, API calls
 ├── lib/
-│   ├── python-analytics.mjs        # Async Node.js-to-Python analytics bridge
-│   ├── github-backlog.mjs          # GitHub backlog/member collector
-│   ├── repository-ownership.mjs    # Token-visible admins and teams
-│   ├── report-core.mjs             # Person aggregation and trends
-│   ├── repo-test-health.mjs        # Strict executed-test audit
-│   ├── repository-audit-schedule.mjs # Daily schedule and durable request queue
-│   ├── ci-inventory.mjs            # Workflow-file presence inventory
-│   ├── summaries.mjs               # Optional LLM/fallback summaries
-│   ├── mariadb*.mjs                # Connection, migrations, report store
-│   ├── snapshot-store.mjs          # Backlog file/DB loading
-│   ├── google-chat-*.mjs           # Webhook formatting and delivery state
-│   ├── priority-reminders.mjs      # Work-window slots and item selection
-│   ├── gmail.mjs                   # Gmail SMTP storage, formatting, and delivery
-│   └── admin-auth.mjs              # Admin credentials and sessions
+│   ├── python-analytics.js        # Async Node.js-to-Python analytics bridge
+│   ├── github-backlog.js          # GitHub backlog/member collector
+│   ├── repository-ownership.js    # Token-visible admins and teams
+│   ├── report-core.js             # Person aggregation and trends
+│   ├── repo-test-health.js        # Strict executed-test audit
+│   ├── repository-audit-schedule.js # Daily schedule and durable request queue
+│   ├── ci-inventory.js            # Workflow-file presence inventory
+│   ├── summaries.js               # Optional LLM/fallback summaries
+│   ├── mariadb*.js                # Connection, migrations, report store
+│   ├── snapshot-store.js          # Backlog file/DB loading
+│   ├── google-chat-*.js           # Webhook formatting and delivery state
+│   ├── priority-reminders.js      # Work-window slots and item selection
+│   ├── gmail.js                   # Gmail SMTP storage, formatting, and delivery
+│   └── admin-auth.js              # Admin credentials and sessions
 ├── models/
 │   ├── analytics/                  # Daily, weekly, member, and team calculations
 │   ├── neglect_score/              # Config, regression, predictor, and CLI
 │   ├── neglect_score_forecast.py   # Compatibility model entry point
 │   └── tests/                      # Python model unit tests
 ├── scripts/
-│   ├── run-cycle.mjs               # Full two-report orchestrator
-│   ├── backlog-refresh.mjs         # 15-minute/on-demand worker
-│   ├── ci-refresh.mjs              # 5-minute presence worker
-│   ├── collect-test-health.mjs      # One strict audit and persistence
-│   ├── repository-audit-worker.mjs  # Manual/daily strict-audit worker
-│   ├── google-chat-delivery.mjs    # Scheduled multi-channel sender
-│   └── *database*.mjs              # Migration/import entry points
+│   ├── run-cycle.js               # Full two-report orchestrator
+│   ├── backlog-refresh.js         # 15-minute/on-demand worker
+│   ├── ci-refresh.js              # 5-minute presence worker
+│   ├── collect-test-health.js      # One strict audit and persistence
+│   ├── repository-audit-worker.js  # Manual/daily strict-audit worker
+│   ├── google-chat-delivery.js    # Scheduled multi-channel sender
+│   └── *database*.js              # Migration/import entry points
 ├── db/migrations/                  # Ordered MariaDB schema migrations
 └── test/                           # Deterministic Node test suite
 ```

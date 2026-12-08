@@ -11,7 +11,7 @@ ENV PORT=4173
 
 COPY --chown=node:node package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY --chown=node:node server.mjs ./
+COPY --chown=node:node server.js ./
 COPY --chown=node:node lib ./lib
 COPY --chown=node:node models ./models
 COPY --chown=node:node db ./db
@@ -28,4 +28,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:4173/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 
 ENTRYPOINT ["tini", "--"]
-CMD ["node", "server.mjs"]
+CMD ["node", "server.js"]
