@@ -81,8 +81,9 @@ test("preserves multi-team evidence and deterministically selects an automatic p
   assert.deepEqual(result.members[0].teams.map((team) => team.slug), ["devops", "sre"]);
   assert.equal(result.members[0].teamClassification.primary.slug, "devops");
   assert.equal(result.members[0].teamClassification.source, "github");
-  assert.equal(result.members[1].teamClassification.primary.slug, "unassigned");
-  assert.equal(result.members[1].teamClassification.source, "unassigned");
+  assert.equal(result.members[1].teamClassification.primary.slug, "outsource");
+  assert.equal(result.members[1].teamClassification.primary.name, "Outsource");
+  assert.equal(result.members[1].teamClassification.source, "fallback");
 });
 
 test("an administrator primary-team override changes grouping without deleting GitHub memberships", () => {

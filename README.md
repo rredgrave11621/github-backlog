@@ -2,7 +2,7 @@
 
 A scheduled GitHub accountability tool that generates a per-person backlog report, a repository test-health audit, and a deterministic GHCR vulnerability inventory. MariaDB is the operational report index; immutable JSON and Markdown remain the audit/export format.
 
-Collection, ownership, age calculation, GHOST detection, scoring, and test-health classification remain deterministic application logic. Neglect-score forecasting is implemented as a deterministic Python model behind a small Node.js JSON bridge, so future prediction models can evolve in Python without changing the dashboard APIs.
+Collection, ownership, age calculation, GHOST detection, scoring, and test-health classification remain deterministic application logic. Python owns the historical analytics: local-day snapshot selection, quarterly heatmap averages, team totals, and neglect-score forecasts. Node.js connects those calculations to the existing dashboard APIs.
 
 ## Contents
 
@@ -423,7 +423,7 @@ For NEW issues and authored PRs, age starts at `created_at`; after the grace win
 
 The dashboard’s top-level **Members** navigation opens `/members`, a directory separate from the repository-focused **Organization** page. It lists every member returned by `GET /orgs/{org}/members`, joins members to their deterministic stale-action count and neglect score, and keeps zero-backlog members visible. Personal dashboards use `/members?person=LOGIN`; older organization person links are normalized to this route. During the same collection, Backlog Atlas reads every token-visible organization team and `GET /orgs/{org}/teams/{team_slug}/members`. The directory groups members by one primary display team while retaining all visible memberships on each member card.
 
-Primary-team selection is deterministic and does not use prediction: an administrator override wins; otherwise the first visible GitHub team in name/slug order is used; a member with no visible evidence is placed in **Unassigned**. Administrators can choose or clear the override under **Settings → Member teams, roles & delivery identities**. Clearing it restores automatic grouping. The override stores only a team slug in `google_chat_recipients.primary_team_slug`; GitHub remains the source of truth for the complete multi-team membership list. If the token cannot enumerate a team, the snapshot marks team evidence incomplete instead of guessing a classification.
+Primary-team selection is deterministic and does not use prediction: an administrator override wins; otherwise the first visible GitHub team in name/slug order is used; a member with no visible team evidence is placed in the **Outsource** fallback category. Outsource is a dashboard grouping and is not presented as a GitHub-reported membership. Administrators can choose or clear the override under **Settings → Member teams, roles & delivery identities**. Clearing it restores automatic grouping. The override stores only a team slug in `google_chat_recipients.primary_team_slug`; GitHub remains the source of truth for the complete multi-team membership list. If the token cannot enumerate a team, the snapshot marks team evidence incomplete instead of guessing a GitHub classification.
 
 For Backlog Atlas categorization, the token-visible GitHub `CI` team is treated as an alias of `SRE`. CI memberships and saved CI primary overrides appear under SRE, duplicate CI/SRE memberships collapse to one association, and CI is not rendered as a separate dashboard or settings category. The alias behaves like a normal membership and does not automatically make SRE primary; the standard administrator-override-then-alphabetical selection still applies. This display rule does not rename or delete the actual GitHub team.
 
@@ -535,8 +535,10 @@ Compose sets `DELIVERY_SETTINGS_ADMIN_REQUIRED=true`. Google Chat and Gmail cred
 
 ## Development and verification
 
-Node.js 18 or newer and Python 3 are required for running outside Docker. The
-Docker image installs both runtimes automatically.
+Node.js 20 or newer and Python 3.10 or newer with an IANA timezone database are
+required for running outside Docker. npm
+rejects installs on older Node.js runtimes, and `.nvmrc` selects Node 20 for
+local development. The Docker image installs both runtimes automatically.
 
 ```bash
 npm install
@@ -568,8 +570,13 @@ Available commands:
 | `npm run db:import` | Import valid JSON history idempotently |
 | `npm run db:init` | Migrate and import |
 | `npm run check` | Parse-check the server, libraries, scripts, and browser JavaScript |
-| `npm run test:model` | Run the Python prediction-model unit tests |
-| `npm test` | Run the Python model tests and deterministic Node.js test suite |
+| `npm run test:model` | Run the Python analytics and prediction unit tests |
+| `npm test` | Run the Python and Node.js suites, including the analytics bridge |
+
+For new mathematical features, use the [Python analytics and model packages](models/README.md).
+The Node.js server still handles HTTP, authentication, database access, and
+static assets. Collection, scans, and delivery workers are also unchanged.
+This split lets analytics evolve without a data migration or a dashboard rewrite.
 
 ## Project layout
 
@@ -585,7 +592,7 @@ backlog-atlas/
 │   ├── styles.css                  # Responsive visual system
 │   └── app.js                      # Client state, rendering, API calls
 ├── lib/
-│   ├── neglect-score-model.mjs     # Node.js-to-Python prediction bridge
+│   ├── python-analytics.mjs        # Async Node.js-to-Python analytics bridge
 │   ├── github-backlog.mjs          # GitHub backlog/member collector
 │   ├── repository-ownership.mjs    # Token-visible admins and teams
 │   ├── report-core.mjs             # Person aggregation and trends
@@ -600,6 +607,7 @@ backlog-atlas/
 │   ├── gmail.mjs                   # Gmail SMTP storage, formatting, and delivery
 │   └── admin-auth.mjs              # Admin credentials and sessions
 ├── models/
+│   ├── analytics/                  # Daily, weekly, member, and team calculations
 │   ├── neglect_score/              # Config, regression, predictor, and CLI
 │   ├── neglect_score_forecast.py   # Compatibility model entry point
 │   └── tests/                      # Python model unit tests

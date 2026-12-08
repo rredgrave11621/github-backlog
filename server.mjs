@@ -519,7 +519,7 @@ const server = createServer(async (request, response) => {
         generatedAt: classified.generatedAt,
         teamPreferencesUpdatedAt: classified.teamPreferencesUpdatedAt,
         timeZone,
-        teams: buildTeamForecasts({
+        teams: await buildTeamForecasts({
           observations,
           members: classified.members,
           people: classified.people,
@@ -557,7 +557,7 @@ const server = createServer(async (request, response) => {
           })
           .map((snapshot) => ({ generatedAt: snapshot.generatedAt, summary: snapshot.summary }));
       }
-      return json(response, 200, buildBacklogCalendar(observations, calendarRequest));
+      return json(response, 200, await buildBacklogCalendar(observations, calendarRequest));
     } catch (error) {
       return json(response, 400, {
         error: error instanceof Error ? error.message : "Unable to build the backlog calendar."
@@ -606,7 +606,7 @@ const server = createServer(async (request, response) => {
       return json(response, 200, {
         org,
         login,
-        ...buildPersonHistory(observations, requestOptions)
+        ...(await buildPersonHistory(observations, requestOptions))
       });
     } catch (error) {
       return json(response, 400, {

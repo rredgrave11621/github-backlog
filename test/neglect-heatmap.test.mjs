@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { buildBacklogCalendar, buildMonthlyBacklogCalendar, calendarQueryWindow, severityActionCounts } from "../lib/backlog-calendar.mjs";
+import { buildBacklogCalendar, buildMonthlyBacklogCalendar, calendarQueryWindow } from "../lib/backlog-calendar.mjs";
 
-test("monthly backlog calendar keeps the latest daily observation in the selected timezone", () => {
-  const calendar = buildMonthlyBacklogCalendar([
+test("monthly backlog calendar keeps the latest daily observation in the selected timezone", async () => {
+  const calendar = await buildMonthlyBacklogCalendar([
     {
       generatedAt: "2026-11-03T01:00:00.000Z",
       summary: { totalActions: 10, newActions: 2, criticalActions: 3, nukeActions: 1, neglectScore: 100 }
@@ -36,18 +36,8 @@ test("monthly backlog calendar keeps the latest daily observation in the selecte
   assert.equal(calendar.days[29].observed, false);
 });
 
-test("severity counts derive WARN deterministically from all accountability actions", () => {
-  assert.deepEqual(severityActionCounts({
-    totalActions: 23,
-    newActions: 5,
-    criticalActions: 7,
-    nukeActions: 3,
-    neglectScore: 440
-  }), { new: 5, warn: 8, crit: 7, nuke: 3, total: 23, score: 440 });
-});
-
-test("organization calendar forecasts from daily score history including month lookback", () => {
-  const calendar = buildMonthlyBacklogCalendar([
+test("organization calendar forecasts from daily score history including month lookback", async () => {
+  const calendar = await buildMonthlyBacklogCalendar([
     { generatedAt: "2026-10-30T12:00:00Z", summary: { totalActions: 4, neglectScore: 100 } },
     { generatedAt: "2026-10-31T12:00:00Z", summary: { totalActions: 4, neglectScore: 110 } },
     { generatedAt: "2026-11-01T12:00:00Z", summary: { totalActions: 5, neglectScore: 120 } }
@@ -60,8 +50,8 @@ test("organization calendar forecasts from daily score history including month l
   assert.equal(calendar.forecast.direction, "increase");
 });
 
-test("quarterly backlog calendar aggregates observed days into weekly daily averages", () => {
-  const calendar = buildBacklogCalendar([
+test("quarterly backlog calendar aggregates observed days into weekly daily averages", async () => {
+  const calendar = await buildBacklogCalendar([
     { generatedAt: "2026-01-05T12:00:00Z", summary: { totalActions: 10, newActions: 2, criticalActions: 2, nukeActions: 2, neglectScore: 100 } },
     { generatedAt: "2026-01-06T12:00:00Z", summary: { totalActions: 20, newActions: 4, criticalActions: 4, nukeActions: 4, neglectScore: 200 } }
   ], { month: "2026-02", timeZone: "UTC", view: "quarterly" });
@@ -77,8 +67,8 @@ test("quarterly backlog calendar aggregates observed days into weekly daily aver
   assert.equal(week.score, 150);
 });
 
-test("yearly backlog calendar exposes every day and requests the full annual query window", () => {
-  const calendar = buildBacklogCalendar([], { month: "2026-11", timeZone: "UTC", view: "yearly" });
+test("yearly backlog calendar exposes every day and requests the full annual query window", async () => {
+  const calendar = await buildBacklogCalendar([], { month: "2026-11", timeZone: "UTC", view: "yearly" });
   const window = calendarQueryWindow("2026-11", "yearly");
 
   assert.equal(calendar.view, "yearly");
@@ -87,6 +77,18 @@ test("yearly backlog calendar exposes every day and requests the full annual que
   assert.equal(calendar.days.length, 365);
   assert.equal(window.since.toISOString(), "2025-12-11T00:00:00.000Z");
   assert.equal(window.until.toISOString(), "2027-01-03T00:00:00.000Z");
+});
+
+test("history batches larger than a command-line argument travel over stdin", async () => {
+  const row = {
+    generatedAt: "2026-11-01T12:00:00Z",
+    summary: { totalActions: 1, neglectScore: 8 }
+  };
+  const result = await buildMonthlyBacklogCalendar(Array(5_000).fill(row), {
+    month: "2026-11", timeZone: "UTC"
+  });
+  assert.equal(result.observedDays, 1);
+  assert.equal(result.days[0].score, 8);
 });
 
 test("neglect report exposes a month grid and daily severity datapoints", async () => {

@@ -4,14 +4,14 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { buildMonthlyPersonHistory, buildPersonHistory, personHistoryQueryWindow } from "../lib/person-history.mjs";
 
-test("personal history keeps the latest observation per local day and forecasts deterministically", () => {
+test("personal history keeps the latest observation per local day and forecasts deterministically", async () => {
   const observations = [
     { generatedAt: "2026-11-01T01:00:00Z", summary: { neglectScore: 90, totalActions: 4, warnActions: 2, criticalActions: 1, nukeActions: 1 } },
     { generatedAt: "2026-11-01T12:00:00Z", summary: { neglectScore: 100, totalActions: 5, warnActions: 2, criticalActions: 2, nukeActions: 1 } },
     { generatedAt: "2026-11-02T12:00:00Z", summary: { neglectScore: 110, totalActions: 5, warnActions: 2, criticalActions: 2, nukeActions: 1 } },
     { generatedAt: "2026-11-03T12:00:00Z", summary: { neglectScore: 120, totalActions: 6, warnActions: 3, criticalActions: 2, nukeActions: 1 } }
   ];
-  const result = buildMonthlyPersonHistory(observations, { month: "2026-11", timeZone: "UTC" });
+  const result = await buildMonthlyPersonHistory(observations, { month: "2026-11", timeZone: "UTC" });
   assert.equal(result.days[0].score, 100);
   assert.equal(result.days[0].total, 5);
   assert.equal(result.observedDays, 3);
@@ -21,8 +21,8 @@ test("personal history keeps the latest observation per local day and forecasts 
   assert.equal(result.forecast.projectedScore, 190);
 });
 
-test("personal forecast waits for enough observed days", () => {
-  const result = buildMonthlyPersonHistory([
+test("personal forecast waits for enough observed days", async () => {
+  const result = await buildMonthlyPersonHistory([
     { generatedAt: "2026-11-01T01:00:00Z", summary: { neglectScore: 10 } },
     { generatedAt: "2026-11-02T01:00:00Z", summary: { neglectScore: 20 } }
   ], { month: "2026-11", timeZone: "UTC" });
@@ -39,8 +39,8 @@ test("personal history query includes forecast lookback before the selected mont
   assert.equal(window.until.toISOString(), "2026-12-03T00:00:00.000Z");
 });
 
-test("personal quarterly history aggregates saved daily values into weekly averages", () => {
-  const result = buildPersonHistory([
+test("personal quarterly history aggregates saved daily values into weekly averages", async () => {
+  const result = await buildPersonHistory([
     { generatedAt: "2026-01-05T12:00:00Z", summary: { neglectScore: 100, totalActions: 10, warnActions: 4, nukeActions: 2 } },
     { generatedAt: "2026-01-06T12:00:00Z", summary: { neglectScore: 200, totalActions: 20, warnActions: 8, nukeActions: 4 } }
   ], { month: "2026-02", timeZone: "UTC", view: "quarterly" });
@@ -55,8 +55,8 @@ test("personal quarterly history aggregates saved daily values into weekly avera
   assert.equal(week.warn, 6);
 });
 
-test("personal yearly history returns a daily grid for the selected year", () => {
-  const result = buildPersonHistory([], { month: "2026-11", timeZone: "UTC", view: "yearly" });
+test("personal yearly history returns a daily grid for the selected year", async () => {
+  const result = await buildPersonHistory([], { month: "2026-11", timeZone: "UTC", view: "yearly" });
   const window = personHistoryQueryWindow("2026-11", "yearly");
 
   assert.equal(result.view, "yearly");

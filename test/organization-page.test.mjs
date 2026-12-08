@@ -37,6 +37,7 @@ test("members and repositories have separate navigation categories and clean rou
   assert.match(script, /450 - \(Date\.now\(\) - loadingStartedAt\)/);
   assert.match(script, /function renderPersonForecast/);
   assert.match(script, /function memberTeamClassification/);
+  assert.match(script, /slug: "outsource", name: "Outsource"/);
   assert.match(script, /class="member-team-group"/);
   assert.match(script, /data-primary-team/);
   assert.match(script, /\/api\/snapshot\/team-forecasts/);

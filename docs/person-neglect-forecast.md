@@ -214,8 +214,9 @@ Every cell is the latest successful observation for that person on that local da
 - `models/neglect_score/predictor.py`: projection policy and API result contract
 - `models/neglect_score/cli.py`: JSON process interface
 - `models/neglect_score_forecast.py`: backward-compatible Python entry point
-- `lib/neglect-score-model.mjs`: JSON runtime bridge between Node.js and Python
-- `lib/person-history.mjs`: personal daily selection and period aggregation
+- `lib/python-analytics.mjs`: asynchronous JSON runtime bridge
+- `models/analytics/history.py`: personal daily selection and period aggregation
+- `lib/person-history.mjs`: personal history API adapter and query-window export
 - `lib/mariadb-report-store.mjs`: per-refresh persistence and history loading
 - `db/migrations/019_person_backlog_history.sql`: schema and historical backfill
 - `server.mjs`: read-only person-history API

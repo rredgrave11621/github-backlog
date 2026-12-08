@@ -687,8 +687,8 @@ function memberTeamClassification(member) {
     .filter((team) => team?.slug)
     .sort((left, right) => String(left.name || left.slug).localeCompare(String(right.name || right.slug)));
   return {
-    primary: memberships[0] || { slug: "unassigned", name: "Unassigned" },
-    source: memberships.length ? "github" : "unassigned",
+    primary: memberships[0] || { slug: "outsource", name: "Outsource" },
+    source: memberships.length ? "github" : "fallback",
     overrideSlug: null,
     memberships
   };
@@ -726,7 +726,7 @@ function renderMembers() {
   const withBacklog = activeMembers.filter((member) => (backlogByLogin.get(member.login.toLowerCase())?.items.length || 0) > 0).length;
   const teamGroups = new Map();
   const ensureTeamGroup = (team) => {
-    const key = team.slug || "unassigned";
+    const key = team.slug || "outsource";
     if (!teamGroups.has(key)) teamGroups.set(key, {
       team,
       members: [],
@@ -765,8 +765,8 @@ function renderMembers() {
     }
   }
   const groups = [...teamGroups.values()].sort((left, right) => {
-    if (left.team.slug === "unassigned") return 1;
-    if (right.team.slug === "unassigned") return -1;
+    if (left.team.slug === "outsource") return 1;
+    if (right.team.slug === "outsource") return -1;
     return right.score - left.score || right.associatedScore - left.associatedScore
       || String(left.team.name || left.team.slug).localeCompare(String(right.team.name || right.team.slug));
   });
@@ -820,11 +820,11 @@ function renderMembers() {
       const activityTitle = member.activity?.lastActivityAt ? `Last observed org activity ${relativeTime(member.activity.lastActivityAt)}` : member.activity?.status === "unknown" ? "Activity unavailable; member kept visible" : "No recent activity date available";
       const classification = memberTeamClassification(member);
       const memberships = [...new Map([classification.primary, ...(classification.memberships || [])]
-        .filter((membership) => membership?.slug && membership.slug !== "unassigned")
+        .filter((membership) => membership?.slug)
         .map((membership) => [membership.slug, membership])).values()];
       const teamChips = memberships.length
         ? memberships.map((membership) => `<span class="member-team-chip ${membership.slug === classification.primary.slug ? "primary" : ""}">${escapeHtml(membership.name || membership.slug)}</span>`).join("")
-        : `<span class="member-team-chip unassigned">Unassigned</span>`;
+        : `<span class="member-team-chip outsource">Outsource</span>`;
       return `<button type="button" class="member-card ${memberActions ? "has-backlog" : "clear"} relationship-${relationship} ${selected ? "selected" : ""}" data-member-login="${escapeHtml(member.login)}" aria-expanded="${selected}" title="${escapeHtml(activityTitle)}">
         <img class="avatar" src="${escapeHtml(member.avatarUrl)}" alt="" loading="lazy">
         <span class="member-identity"><strong>@${escapeHtml(member.login)}</strong><small>${memberActions ? `${memberActions} open action${memberActions === 1 ? "" : "s"}${newActions ? ` · ${newActions} NEW` : ""}` : "No open actions"}</small></span>
@@ -851,8 +851,8 @@ function renderMembers() {
     } else if (primaryCount === 0) {
       forecastMarkup = `<span class="team-trend unavailable"><b>—</b><small>Secondary association only</small></span>`;
     }
-    const evidenceLabel = team.slug === "unassigned"
-      ? "No visible GitHub team or primary-team override"
+    const evidenceLabel = team.slug === "outsource"
+      ? `${primaryCount} member${primaryCount === 1 ? "" : "s"} without a visible GitHub team · ${actions} primary action${actions === 1 ? "" : "s"} · ${associatedScore.toLocaleString()} linked points`
       : `${primaryCount} primary · ${secondaryCount} secondary · ${actions} primary action${actions === 1 ? "" : "s"} · ${associatedScore.toLocaleString()} linked points`;
     const teamSeverityMarkup = severityBreakdownMarkup(severityCounts, "team-severity-breakdown", `${team.name || team.slug} primary roster`);
     const open = preserveExpandedState ? expandedTeams.has(team.slug) : groupIndex === 0;
@@ -2032,7 +2032,7 @@ function renderChatRecipients() {
     const recipient = saved.get(person.login.toLowerCase());
     const classification = memberTeamClassification(person.member);
     const automaticTeam = classification.memberships?.[0] || null;
-    const automaticLabel = automaticTeam?.name || automaticTeam?.slug || "Unassigned";
+    const automaticLabel = automaticTeam?.name || automaticTeam?.slug || "Outsource";
     const teamOptions = teamCatalog.map((team) => `<option value="${escapeHtml(team.slug)}" ${recipient?.primaryTeamSlug === team.slug ? "selected" : ""}>${escapeHtml(team.name || team.slug)}</option>`).join("");
     const membershipLabel = classification.memberships?.length
       ? classification.memberships.map((team) => team.name || team.slug).join(", ")
