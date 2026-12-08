@@ -119,7 +119,7 @@ The write happens inside one MariaDB transaction:
 2. Insert or reuse the unique collection run.
 3. Upsert repositories and people.
 4. Store the exact compressed report.
-5. Store the indexed backlog summary.
+5. Store the indexed organization and per-person backlog summaries.
 6. Decide whether the run is the daily normalized checkpoint.
 7. Store normalized items/actions or test-health evidence when applicable.
 8. Mark the run `completed`.
@@ -135,7 +135,7 @@ The database uses three logical layers rather than moving data after a fixed age
 
 | Layer | Tables | Resolution | Purpose |
 |---|---|---:|---|
-| Hot summary | `backlog_run_summaries` | Every collection | Heatmaps and long-range trends |
+| Hot summary | `backlog_run_summaries`, `person_backlog_run_summaries` | Every backlog collection | Organization and personal heatmaps and trends |
 | Normalized checkpoint | `backlog_items`, `accountability_actions` | Once per organization per UTC day | Relational inspection and filtering |
 | Exact report | `backlog_reports` | Every collection | Complete point-in-time reconstruction |
 
@@ -258,7 +258,7 @@ There is no automatic 30-day or 90-day move, deletion, or expiration.
 | Data | Current retention |
 |---|---|
 | Exact compressed backlog report | Kept indefinitely for every run |
-| Backlog summary | Kept indefinitely for every run |
+| Organization and per-person backlog summaries | No automatic expiration; retained for every backlog run |
 | Normalized backlog details | One checkpoint per UTC day, kept indefinitely |
 | Test-health report/evidence | Kept indefinitely |
 | Delivery and reminder history | Kept indefinitely |
@@ -269,6 +269,7 @@ After 30 days, a run remains related in exactly the same way:
 ```text
 collection_runs.id
 ├── backlog_run_summaries.run_id
+├── person_backlog_run_summaries.run_id
 └── backlog_reports.run_id
 ```
 
@@ -291,8 +292,8 @@ An exact historical read follows:
 ```text
 collection_runs
 → backlog_reports
-→ verify SHA-256
 → gunzip
+→ verify SHA-256 of the uncompressed payload
 → JSON parse
 ```
 
@@ -329,7 +330,7 @@ Organization-level configuration and history are stored separately from report p
 - `google_chat_delivery_runs` and messages record idempotent delivery history;
 - `priority_reminder_events` prevents duplicate reminder sends and supports interval decisions;
 - `reminder_acknowledgements` stores action-specific snooze state;
-- `refresh_requests` is the durable manual/scheduled worker queue;
+- backlog refresh currently uses request and status JSON files on the shared volume; the `refresh_requests` table is reserved for queue migration;
 - audit and scan schedule tables store their own time-zone-aware configuration.
 
 These tables reference `organization_id`, but they do not duplicate large backlog reports.

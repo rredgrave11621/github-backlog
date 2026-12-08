@@ -7,6 +7,7 @@ Backlog Atlas separates **current scoring** from **historical forecasting**. Nod
 ## Contents
 
 - [Architecture and data flow](#how-the-components-work-together)
+- [Data lifecycle](#data-lifecycle)
 - [Accountability and scoring](#accountability-and-scoring)
 - [Seven-day forecast model](#seven-day-forecast-model)
 - [Run with Docker](#run-with-docker)
@@ -73,7 +74,7 @@ One scheduled or manual backlog refresh flows through the system as follows:
 3. `lib/github-backlog.js` enumerates repositories, token-visible members, assigned issues, authored PRs, pending review requests, comments, reviews, and timeline evidence through `gh api`.
 4. `lib/repository-ownership.js` adds token-visible direct repository admins and organization team assignments. Missing GitHub permission becomes explicit `unavailable` evidence, not a guessed owner.
 5. Deterministic code assigns accountable people, computes age/severity, finds the last human interaction, counts configured bot activity, marks GHOST items, and calculates scores.
-6. The valid snapshot is written atomically with mode `0600` and indexed in MariaDB. A failed refresh leaves the last valid snapshot untouched.
+6. The collector writes a timestamped JSON snapshot with mode `0600` and indexes it in a MariaDB transaction. A failed refresh does not overwrite previous snapshots.
 7. While a dashboard page is open, the browser checks for a newer snapshot every minute. Home only loads the organization list and administrator status.
 
 The normal dashboard refresh queues work instead of collecting GitHub data in the HTTP request. The API writes `/app/data/backlog-refresh-request.json`, and the worker publishes progress to `/app/data/backlog-refresh-status.json`. Both files live in the shared `backlog-data` volume. Request IDs let the browser match a completion to its request.
@@ -177,29 +178,42 @@ npm run db:import -- --data-dir data
 
 `db:init` combines both operations. Migrations are ordered, checksum-protected, and serialized with a MariaDB advisory lock. The importer is idempotent; legacy test-health artifacts with incomplete classifications are rejected while their valid backlog half can still be indexed.
 
-Completed cycles are written in one transaction. Exact report payloads are stored as gzip-compressed JSON with a SHA-256 integrity hash. The reader supports both compressed rows and legacy JSON rows during migration, so old history remains accessible throughout an upgrade. `backlog_run_summaries` keeps a small, time-indexed organization summary for heatmaps and long-range queries without decompressing full reports. `person_backlog_run_summaries` stores the corresponding score, severity, GHOST, and work-type counts for every visible member on every successful refresh. Migration 019 backfills the older once-per-day normalized checkpoints; subsequent 15-minute collections provide denser personal observations.
+The health endpoint, `GET /api/health`, reports database connectivity. With `MARIADB_REQUIRED=true`, a disconnected database makes the endpoint return HTTP 503. Backlog refresh request and status files remain on the shared volume; the `refresh_requests` table is not the active backlog queue.
 
-The [seven-day forecast model](#seven-day-forecast-model) uses these summaries without rewriting them. The organization score card reports its forecast separately from the actual change since the previous snapshot.
+## Data lifecycle
 
-Backlog collection can run every 15 minutes, but the normalized `backlog_items` and `accountability_actions` representation is a derived search index rather than the source of truth. One detailed checkpoint is retained per organization per UTC day; every intervening collection remains available as an exact compressed report. This avoids indexing the same open issue or PR roughly 96 times per day without reducing report resolution.
+**Reports do not move to an archive or expire after 30 or 90 days.** Backlog Atlas keeps the original snapshot history; it saves storage by compressing exact reports and indexing detailed items less frequently.
 
-Existing installations can migrate losslessly in resumable batches:
+### From GitHub to stored history
+
+1. **Collect.** A scheduled or manual run reads GitHub, scores the open actions under the active policy, and creates a timestamped JSON snapshot on the `backlog-data` volume. When work closes, it stops appearing as open in later snapshots. Earlier snapshots still show what was open at that time.
+2. **Store.** When MariaDB is enabled, a transaction records the run, its policy version, the exact report and summary rows. The run becomes `completed` with the rest of that transaction. A database write failure rolls back its database changes; the separate file copy may already exist.
+3. **Read.** The current dashboard reads the newest valid snapshot and compares it with the preceding one. History charts read compact summary rows instead of decompressing every report. Python selects the latest observation per **local** calendar day for charts and forecasts; it does not overwrite the stored samples.
+
+| Representation | What is kept | What reads it |
+|---|---|---|
+| Exact report — `backlog_reports` | One full gzip-compressed JSON payload per completed backlog run, with SHA-256 of the uncompressed JSON | Latest report, snapshot comparisons, and point-in-time retrieval |
+| Summary history — `backlog_run_summaries`, `person_backlog_run_summaries` | Organization totals and per-person score and action counts for each completed run; visible members with no actions receive a zero observation | Heatmaps and the [seven-day forecast](#seven-day-forecast-model) |
+| Detailed relational index — `backlog_items`, `accountability_actions` | The first eligible detail checkpoint per organization per **UTC** day during normal collection | Queries that need individual work items and the people responsible for them |
+| Timestamped JSON files — `backlog-data` | File snapshots and report artifacts, separate from the database | Exports, legacy import, and fallback for applicable snapshot reads |
+
+For example, if an organization's first successful run of a UTC day is at 02:00 and another finishes at 02:15, both runs retain a full report and summary rows. Only the 02:00 run needs the detailed index in normal collection. The 02:15 report remains readable even though its detailed rows were never duplicated.
+
+### Retention and older snapshots
+
+There is no automatic 30-day or 90-day deletion or cold-storage move for report history. Select a past period in the dashboard to see historical summaries. To recover the **exact** list of work at a particular collection time, use the timestamped JSON file or the exact report attached to that MariaDB run. For compressed reports, the reader decompresses the payload, verifies SHA-256 when present, then parses the JSON. The main dashboard's latest-snapshot endpoint is not an arbitrary-timestamp snapshot browser.
+
+### Lossless compaction and backups
+
+Older installations can compact legacy data in resumable batches:
 
 ```bash
 docker compose --profile maintenance run --rm db-compact
 ```
 
-The compactor verifies every gzip payload against SHA-256 before clearing its redundant uncompressed copy. It then retains the newest normalized checkpoint for each UTC day and removes only derived duplicates whose exact report is already verified. It does not drop report history. The command is restart-safe; rerunning it continues with remaining legacy rows. Physical InnoDB files may not shrink immediately, but their freed pages are reusable. A production `OPTIMIZE TABLE` rebuild should be planned separately during a maintenance window only when returning disk space to the operating system is necessary.
+The compactor compresses legacy JSON and verifies the replacement before clearing the uncompressed copy. Where several legacy detail checkpoints exist for one organization and UTC day with compressed reports and stored hashes, it keeps the newest of those checkpoints and removes redundant derived rows. Exact report payloads and summary history stay in MariaDB. InnoDB can reuse the freed space; the host's database files may not immediately shrink.
 
-API loaders merge MariaDB and file history by organization and generation time, prefer the database for equal reports, and fall back to immutable files if MariaDB cannot be read.
-
-The health endpoint reports database connectivity:
-
-```text
-GET /api/health
-```
-
-When `MARIADB_REQUIRED=true`, a disconnected database makes this endpoint return HTTP 503. The current refresh request/status control files remain on the shared volume for backward-compatible worker coordination; the initialized `refresh_requests` table is reserved for the next queue migration.
+Back up both `mariadb-data` and `backlog-data` separately. Keeping data in Docker volumes across deployments does not protect it from disk loss or accidental volume deletion. See the [database design](docs/database-design.md) for table relationships, verification, and the proposed (not implemented) cold archive.
 
 ## Run the draft
 
@@ -728,4 +742,4 @@ When `MARIADB_REQUIRED=true`, database failure correctly makes `/api/health` ret
 
 ## Design principle
 
-GitHub evidence is the source of truth, deterministic code decides the report, immutable artifacts prove what was decided, MariaDB makes it operational, and the optional model only improves how the result is said.
+GitHub provides the evidence, deterministic rules score it, and the stored snapshots preserve what the app knew at each collection. Python forecasts from that history without changing it.
