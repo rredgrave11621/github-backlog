@@ -3,7 +3,7 @@
 Backlog Atlas gives each visible organization member a dedicated dashboard at:
 
 ```text
-/organization?person=GITHUB_LOGIN
+/members?org=ORG&person=GITHUB_LOGIN
 ```
 
 The dashboard combines the current deterministic backlog with a daily score/severity heat map and a seven-day neglect-score projection. The history selection, scoring, and forecast are code-driven. No LLM participates in any calculation.

@@ -2,15 +2,16 @@
 
 A scheduled GitHub accountability tool that generates a per-person backlog report, a repository test-health audit, and a deterministic GHCR vulnerability inventory. MariaDB is the operational report index; immutable JSON and Markdown remain the audit/export format.
 
-Collection, ownership, age calculation, GHOST detection, scoring, and test-health classification remain deterministic application logic. Python owns the historical analytics: local-day snapshot selection, quarterly heatmap averages, team totals, and neglect-score forecasts. Node.js connects those calculations to the existing dashboard APIs.
+Backlog Atlas separates **current scoring** from **historical forecasting**. Node.js collects GitHub evidence and scores each open action using a versioned policy. Python reads the resulting scores to build history charts and a seven-day projection. The forecast never changes a score, severity, or alert.
 
 ## Contents
 
-- [How the components work together](#how-the-components-work-together)
+- [Architecture and data flow](#how-the-components-work-together)
+- [Accountability and scoring](#accountability-and-scoring)
+- [Seven-day forecast model](#seven-day-forecast-model)
 - [Run with Docker](#run-with-docker)
 - [Dashboard and API boundaries](#dashboard-and-api-boundaries)
 - [Generate both reports in one cycle](#generate-both-reports-in-one-cycle)
-- [Accountability and scoring](#accountability-and-scoring)
 - [Deterministic three-way test execution audit](#deterministic-three-way-test-execution-audit)
 - [Scheduled delivery configuration](#scheduled-delivery-configuration)
 - [Google Chat and Gmail delivery](#google-chat-and-gmail-delivery)
@@ -22,38 +23,24 @@ Collection, ownership, age calculation, GHOST detection, scoring, and test-healt
 
 ```mermaid
 flowchart LR
-    GH[GitHub REST + GraphQL APIs] --> BR[backlog-refresh]
-    GH --> CI[ci-refresh]
-    GH --> RUN[one-shot report runner]
-    GH --> TRIVY[Trivy GHCR worker]
-
-    BR --> BACKLOG[Deterministic backlog engine]
-    CI --> INVENTORY[Workflow-presence inventory]
-    RUN --> BACKLOG
-    RUN --> HEALTH[Strict test-health engine]
-
-    BACKLOG --> FILES[(backlog-data volume)]
-    INVENTORY --> FILES
-    HEALTH --> FILES
-    TRIVY --> SECURITY[Digest-pinned vulnerability results]
-    SECURITY --> FILES
-    BACKLOG --> DB[(MariaDB)]
-    HEALTH --> DB
-    SECURITY --> DB
-
-    BACKLOG --> SUMMARY[Optional deterministic English briefs]
-    SUMMARY --> FILES
-    SUMMARY --> DB
-
-    FILES --> APP[Dashboard server + JSON API]
-    DB --> APP
-    APP --> UI[Browser dashboard]
-
-    FILES --> NOTIFY[Notification delivery worker]
-    DB --> NOTIFY
-    NOTIFY --> SPACE[Google Chat Space]
-    NOTIFY --> GMAIL[Gmail recipient]
+    GH[GitHub API] --> BACKLOG[Backlog collection and scoring]
+    GH --> CI[Workflow inventory and test-health audits]
+    GHCR[GitHub Container Registry] --> SCAN[Trivy image scans]
+    BACKLOG --> DATA[(MariaDB and report files)]
+    CI --> DATA
+    SCAN --> DATA
+    DATA --> API[Node.js dashboard API]
+    UI[Browser dashboard] <-->|Same-origin HTTP| API
+    API <-->|JSON over stdin/stdout| PY[Python history and forecasts]
+    API -. Queue manual refresh .-> BACKLOG
+    DATA --> DELIVERY[Notification worker]
+    DELIVERY --> CHAT[Google Chat reports and reminders]
+    DELIVERY --> EMAIL[Gmail weekly reports]
 ```
+
+The [browser UI](public/) renders reports and sends requests to [the Node.js server](server.js). The server owns administrator authorization and storage access; GitHub tokens, delivery credentials, and database access stay server-side. The long-running collectors and notification worker run separately from HTTP requests.
+
+For chart and trend endpoints, Node.js queries compact history rows and invokes [the Python analytics package](models/analytics/) asynchronously via [a JSON bridge](lib/python-analytics.js). Python works on report observations; the analytics package can run without a database or network connection. Current action scoring remains in [the Node.js collector](lib/github-backlog.js).
 
 The major runtime components are:
 
@@ -87,9 +74,9 @@ One scheduled or manual backlog refresh flows through the system as follows:
 4. `lib/repository-ownership.js` adds token-visible direct repository admins and organization team assignments. Missing GitHub permission becomes explicit `unavailable` evidence, not a guessed owner.
 5. Deterministic code assigns accountable people, computes age/severity, finds the last human interaction, counts configured bot activity, marks GHOST items, and calculates scores.
 6. The valid snapshot is written atomically with mode `0600` and indexed in MariaDB. A failed refresh leaves the last valid snapshot untouched.
-7. The browser polls for a newer snapshot every minute and rerenders when one appears.
+7. While a dashboard page is open, the browser checks for a newer snapshot every minute. Home only loads the organization list and administrator status.
 
-The web container does not need to perform the authenticated collection itself. A manual refresh writes `/app/data/backlog-refresh-request.json`; the worker publishes progress to `/app/data/backlog-refresh-status.json`. Both files live in the shared `backlog-data` volume, and request IDs prevent overlapping scans.
+The normal dashboard refresh queues work instead of collecting GitHub data in the HTTP request. The API writes `/app/data/backlog-refresh-request.json`, and the worker publishes progress to `/app/data/backlog-refresh-status.json`. Both files live in the shared `backlog-data` volume. Request IDs let the browser match a completion to its request.
 
 ### Complete report-cycle path
 
@@ -192,9 +179,7 @@ npm run db:import -- --data-dir data
 
 Completed cycles are written in one transaction. Exact report payloads are stored as gzip-compressed JSON with a SHA-256 integrity hash. The reader supports both compressed rows and legacy JSON rows during migration, so old history remains accessible throughout an upgrade. `backlog_run_summaries` keeps a small, time-indexed organization summary for heatmaps and long-range queries without decompressing full reports. `person_backlog_run_summaries` stores the corresponding score, severity, GHOST, and work-type counts for every visible member on every successful refresh. Migration 019 backfills the older once-per-day normalized checkpoints; subsequent 15-minute collections provide denser personal observations.
 
-Selecting an active member opens a dedicated Organization sub-dashboard rather than a modal. It shows current accountability metrics, issue/PR/review details, and a monthly matrix containing daily neglect score plus NEW, WARN, CRIT, and NUKE action counts. Each day uses that person's latest successful local-time observation. The seven-day trend uses ordinary least squares over at most the latest 14 observed daily scores, requires at least three days, reports the fitted R² as confidence evidence, and is deliberately labeled as a projection. No LLM participates in history selection or forecasting.
-
-The main organization score card uses the same deterministic regression against organization-level daily scores. It displays the projected score in seven days, projected point change, direction, and confidence separately from the existing latest-snapshot delta.
+The [seven-day forecast model](#seven-day-forecast-model) uses these summaries without rewriting them. The organization score card reports its forecast separately from the actual change since the previous snapshot.
 
 Backlog collection can run every 15 minutes, but the normalized `backlog_items` and `accountability_actions` representation is a derived search index rather than the source of truth. One detailed checkpoint is retained per organization per UTC day; every intervening collection remains available as an exact compressed report. This avoids indexing the same open issue or PR roughly 96 times per day without reducing report resolution.
 
@@ -403,22 +388,82 @@ After changing policy, collect a fresh snapshot so the stored item scores reflec
 
 ## Accountability and scoring
 
-- Open issues → every assignee
-- Open pull requests → author
-- Unanswered review requests → each requested user or team
-- NEW at 0–6 days → visible in the dashboard, 0 points
-- WARN at 7–29 days → 8 points
-- CRIT at 30–89 days → 25 points
-- NUKE at 90+ days → 60 points
-- GHOST (CodeRabbit/Qodo activity and zero human replies) → ×1.75
-- Repository named `itim` → minimum CRIT and ×2
-- Internal, experimental, sandbox, playground, prototype, or lab repos → ×0.5
+The scoring unit is one **accountability action**. A tracked issue contributes one action per assignee, a tracked PR contributes one action for its author, and each pending PR review contributes one action for the requested user or team. Unassigned issues and PRs without a usable author go into shared queues. A PR can be one unique work item and still contribute several action scores.
 
-The same pull request may appear in its author’s queue and in one or more reviewer queues because those are separate actions.
+### How age becomes severity
 
-Every work card carries exactly one current severity badge: `NEW · GRACE`, `WARN`, `CRIT`, or `NUKE`. The evidence line shows the next threshold and remaining whole days. Scheduled snapshots recalculate the deterministic state, and the open dashboard checks for a newer snapshot every minute so promotions appear without a manual page reload. Zero-tolerance repositories promote directly from NEW to CRIT at day 7.
+`age = max(0, floor((collection_time - reference_time) / 24 hours))`
 
-For NEW issues and authored PRs, age starts at `created_at`; after the grace window, staleness uses the item’s last update. A pending review request uses the latest matching `review_requested` timeline event, so a request added to an older PR can still be tagged NEW correctly. If GitHub does not expose timeline evidence, the deterministic fallback is the PR creation time and the evidence records that fallback.
+| Action | Reference time and inclusion rule |
+|---|---|
+| New issue or authored PR | Creation time during the initial grace window. |
+| Older issue or authored PR | Last GitHub update. The action is tracked only after its last update reaches the configured stale threshold (default: 7 whole days). |
+| Pending review | Latest matching `review_requested` event for that user or team; falls back to PR creation time when no matching event is available. |
+
+| Age, using the default policy | Severity | Base points |
+|---:|---|---:|
+| 0–6 days | NEW | 0 |
+| 7–29 days | WARN | 8 |
+| 30–89 days | CRIT | 25 |
+| 90+ days | NUKE | 60 |
+
+An exact repository name of `itim` raises the minimum severity to CRIT **after** the NEW grace window; it still reaches NUKE at day 90. These defaults come from [`config/backlog-policy.json`](config/backlog-policy.json).
+
+### How severity becomes points
+
+```text
+action_score = 0                                                    if NEW
+action_score = Math.round(base_points × repo_factor × ghost_factor)  otherwise
+
+person_score = sum of that person's action scores
+org_score    = sum of all action scores, including shared queues
+```
+
+- **Repository factor:** standard repositories ×1; `itim` ×2; lenient repositories ×0.5. Lenient names match configured tokens such as `internal`, `sandbox`, or `lab`, separated by a dash, underscore, or dot (or as the whole name).
+- **GHOST factor:** ×1.75 when at least one configured bot interaction is observed and no human reply is observed in the collected comments and review evidence; otherwise ×1. Missing or incomplete interaction evidence is tracked separately.
+- **Rounding:** round once per action after applying both factors, then sum the rounded scores.
+
+| Example action | Calculation | Score |
+|---|---|---:|
+| Standard action aged 12 days | WARN: `8 × 1 × 1` | 8 |
+| Standard GHOST action aged 45 days | CRIT: `round(25 × 1 × 1.75)` | 44 |
+| GHOST action in `itim` aged 12 days | CRIT floor: `round(25 × 2 × 1.75)` | 88 |
+| Lenient repository action aged 100 days | NUKE: `60 × 0.5 × 1` | 30 |
+
+The organization score sums responsibilities, not distinct GitHub issues and PRs. The separate unique-work-item count deduplicates by repository and item number. Member-team totals use the current primary roster so a secondary team association does not add the same member's score again.
+
+## Seven-day forecast model
+
+The Python model answers: **If the recent score trend continues, what might the score be seven days after the latest observation?** It uses ordinary least squares (OLS) and refits to the available history when requested. It does not predict issue closures or individual behavior.
+
+1. Convert snapshot timestamps to the requested timezone and keep the latest observation per local calendar day. Missing days are not filled with zeros.
+2. Use the most recent **3–14 observed days**. For organization and member views, the query includes a 21-day lookback before the selected period; observations after the period are excluded. Quarterly charts display weekly averages of observed days, but the forecast still uses daily points.
+3. Fit score `y` against elapsed calendar days `x`. For example, days 1, 2, and 5 become `x = 0, 1, 4`; the gap is preserved.
+
+```text
+slope = Σ[(xᵢ − mean(x)) × (yᵢ − mean(y))] / Σ[(xᵢ − mean(x))²]
+intercept = mean(y) − slope × mean(x)
+fitted_score(x) = intercept + slope × x
+
+projected_score = max(0, round(latest_actual_score + 7 × slope))
+projected_change = projected_score − latest_actual_score
+stable_band = max(3, round(0.03 × latest_actual_score))
+```
+
+The fitted line estimates the slope and R², but the projection starts from the **last actual score**. Direction is increasing above the positive stable band, decreasing below its negative, and stable within it. For example, scores of 100, 110, and 140 on days 1, 2, and 5 give a slope of +10 points/day and a seven-day projection of **210** from the latest actual score of 140.
+
+| Sample and fit | Confidence label |
+|---|---|
+| Fewer than 3 observed days | No projection |
+| 3–4 days, or R² below 0.25 | Low |
+| At least 5 days and 0.25 ≤ R² < 0.65 | Medium |
+| At least 5 days and R² ≥ 0.65 | High |
+
+`R² = 1 − Σ(yᵢ − fitted_score(xᵢ))² / Σ(yᵢ − mean(y))²`. The model treats a constant score series as R² = 1 and clamps other results to 0–1. R² measures fit to **past** data; the labels are not probabilities or prediction intervals. A closure, severity jump, or roster change can move the score abruptly.
+
+Organization projections use organization scores directly; they are not the sum of member projections. Team projections use the current primary-team roster, summing each member's latest available score per local day. They do not reconstruct past team assignments.
+
+See the [detailed forecast methodology](docs/person-neglect-forecast.md), [regression implementation](models/neglect_score/regression.py), and [model defaults](models/neglect_score/config.py).
 
 ## Organization member directory
 
