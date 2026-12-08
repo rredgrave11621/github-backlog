@@ -14,6 +14,34 @@ test("dedicated dashboard pages use clean paths with direct-load server fallback
   assert.match(script, /url\.pathname = open \? `\/\$\{page\}` : "\/"/);
   assert.match(script, /function dedicatedPageFromLocation\(\)/);
   assert.doesNotMatch(script, /url\.hash = page/);
-  assert.match(server, /new Set\(\["\/", "\/members", "\/organization", "\/repository-health", "\/settings"\]\)/);
+  assert.match(server, /new Set\(\["\/", "\/backlog", "\/members", "\/organization", "\/repository-health", "\/settings"\]\)/);
   assert.match(server, /dashboardRoutes\.has\(normalizedPath\)/);
+});
+
+test("Home lists organizations and starts report loading only when opening the dashboard", async () => {
+  const [html, script] = await Promise.all([
+    readFile(new URL("../public/index.html", import.meta.url), "utf8"),
+    readFile(new URL("../public/app.js", import.meta.url), "utf8")
+  ]);
+  assert.match(html, /id="navHome"[^>]*aria-current="page"/);
+  assert.match(html, /id="homePage"[^>]*aria-labelledby="homeHeading"/);
+  assert.match(html, /id="backlogContent"[^>]*hidden/);
+  assert.match(html, /id="organizationSetup"[^>]*hidden/);
+  assert.match(html, /id="adminProtectedSettings" hidden/);
+  assert.match(script, /return openHomePage\(\{ updateHistory: false \}\)/);
+  assert.match(script, /function showDashboard\(\)[\s\S]{0,150}startDashboardReports\(\)/);
+  assert.match(script, /href="\/backlog\?org=\$\{encodeURIComponent\(org\)\}"/);
+  assert.match(script, /function loadLive\(\) \{\s*if \(!state\.adminSession\.authenticated\) return;/);
+});
+
+test("scoring rules stay visible with no methodology modal or stale AI copy", async () => {
+  const [html, script] = await Promise.all([
+    readFile(new URL("../public/index.html", import.meta.url), "utf8"),
+    readFile(new URL("../public/app.js", import.meta.url), "utf8")
+  ]);
+  assert.match(html, /id="policyTitle">Scoring policy/);
+  assert.match(html, /id="repositoryDetailDialog"/);
+  for (const source of [html, script]) {
+    assert.doesNotMatch(source, /methodologyDialog|methodologyButton|navHelp|LLM|Grounded AI brief/);
+  }
 });

@@ -19,15 +19,15 @@
         </a>
 
         <nav class="primary-nav" aria-label="Primary navigation">
-          <button class="nav-item" id="navNeglect" data-nav-scroll="neglectOverview"><span>⌁</span> Neglect report</button>
+          <button class="nav-item active" id="navHome" type="button" aria-current="page"><span>⌂</span> Home</button>
+          <button class="nav-item" id="navNeglect" type="button"><span>⌁</span> Backlog</button>
           <button class="nav-item" id="navMembers"><span>◎</span> Members</button>
           <button class="nav-item" id="navOrganization"><span>▦</span> Organization</button>
           <button class="nav-item" id="navHealth"><span>◈</span> Repository health</button>
           <button class="nav-item" id="navSettings"><span>⚙</span> Settings</button>
-          <button class="nav-item" id="navHelp"><span>?</span> Help</button>
         </nav>
 
-        <div class="severity-key">
+        <div class="severity-key" id="sidebarSeverity" hidden>
           <span>Severity</span>
           <div><i class="dot new"></i><b>NEW</b><small>0–6d</small></div>
           <div><i class="dot warn"></i><b>WARN</b><small>7–29d</small></div>
@@ -36,7 +36,7 @@
         </div>
 
         <div class="sidebar-foot">
-          <div class="source-status">
+          <div class="source-status" id="sidebarSourceStatus" hidden>
             <span class="status-dot"></span>
             <div><strong id="sourceLabel">Loading data</strong><small id="sourceHint">Reading the latest snapshot</small></div>
           </div>
@@ -47,11 +47,11 @@
       <main>
         <header class="topbar">
           <button class="mobile-menu" id="mobileMenu" aria-label="Open navigation">☰</button>
-          <div class="org-context">
+          <div class="org-context" id="orgContext" hidden>
             <span>GitHub organization</span>
             <button id="orgSwitcher"><i id="orgInitial">G</i><b id="orgName">GitHub</b>⌄</button>
           </div>
-          <div class="top-actions">
+          <div class="top-actions" id="dashboardActions" hidden>
             <div class="global-search" id="globalSearch">
               <label class="search"><span>⌕</span><input id="searchInput" type="search" placeholder="Search people, repos, items" autocomplete="off" aria-controls="searchResults" aria-expanded="false"><kbd>⌘K</kbd></label>
               <div class="search-results" id="searchResults" role="region" aria-label="Dashboard search results" aria-live="polite" hidden></div>
@@ -61,7 +61,73 @@
           </div>
         </header>
 
-        <section class="content">
+        <section class="content home-page" id="homePage" aria-labelledby="homeHeading">
+          <header class="home-hero">
+            <div>
+              <p class="kicker"><span></span> GitHub accountability</p>
+              <h1 id="homeHeading" tabindex="-1">Backlog Atlas</h1>
+              <p>Choose a GitHub organization to open its backlog, review pending work, and see how it changes over time.</p>
+            </div>
+            <a class="secondary home-action" id="homeOpenBacklog" href="/backlog" hidden>Open backlog <span aria-hidden="true">→</span></a>
+          </header>
+          <div class="home-grid">
+            <section class="home-card" aria-labelledby="homeOrganizationsHeading">
+              <div class="home-card-heading">
+                <h2 id="homeOrganizationsHeading">Saved organizations</h2>
+                <small id="homeOrganizationCount"></small>
+              </div>
+              <p id="homeOrganizationsMessage" role="status">Loading saved organizations…</p>
+              <ul id="homeOrganizations" class="home-org-list" hidden></ul>
+            </section>
+            <section class="home-card home-admin" aria-labelledby="homeAdminHeading">
+              <p class="kicker"><span></span> Administrator</p>
+              <h2 id="homeAdminHeading">Add an organization</h2>
+              <p>Only administrators can connect a GitHub organization. Anyone with dashboard access can open an existing report.</p>
+              <button class="primary home-action" id="homeSetupButton" type="button" aria-controls="organizationSetup" aria-expanded="false">Set up organization</button>
+            </section>
+          </div>
+          <p id="homeCollectionStatus" class="home-collection-status" role="status" hidden></p>
+          <section class="home-card organization-setup" id="organizationSetup" aria-labelledby="organizationSetupHeading" hidden>
+            <form id="settingsForm">
+              <div class="home-card-heading"><h2 id="organizationSetupHeading" tabindex="-1">Connect a GitHub organization</h2></div>
+              <p>Administrator access is required to connect organizations or change the collector credential. Reports remain visible to everyone.</p>
+              <section class="admin-access-card" aria-labelledby="adminAccessHeading">
+                <div class="admin-access-head"><div><span>ADMIN ACCESS</span><strong id="adminAccessHeading">Checking administrator status…</strong></div><button type="button" class="secondary" id="adminLogoutButton" hidden>Sign out</button></div>
+                <div class="admin-login-fields" id="adminLoginFields" hidden>
+                  <label><span>Username</span><input id="adminLoginUsername" autocomplete="username"></label>
+                  <label><span>Password</span><input id="adminLoginPassword" type="password" autocomplete="current-password"></label>
+                  <button type="button" class="primary" id="adminLoginButton">Sign in</button>
+                </div>
+                <div class="admin-setup-fields" id="adminSetupFields" hidden>
+                  <p>Create the first administrator by confirming the GitHub token configured on the server. On a fresh deployment, set <code>GH_TOKEN</code> on the Docker host first.</p>
+                  <label><span>Admin username</span><input id="adminSetupUsername" autocomplete="username" placeholder="e.g. ops-admin"></label>
+                  <label><span>Admin password</span><input id="adminSetupPassword" type="password" autocomplete="new-password" placeholder="12+ characters + a number"></label>
+                  <label><span>Confirm password</span><input id="adminSetupPasswordConfirm" type="password" autocomplete="new-password" placeholder="Repeat password"></label>
+                  <label><span>Current GitHub token</span><input class="secret-input" id="adminSetupGithubToken" type="password" autocomplete="off" placeholder="********************"><small>This must match the token configured on the server.</small></label>
+                  <button type="button" class="primary" id="adminSetupButton">Create administrator</button>
+                </div>
+                <p class="form-error" id="adminAuthError"></p>
+              </section>
+              <div id="adminProtectedSettings" hidden>
+                <label><span>Organization</span><input id="orgInput" list="organizationOptions" placeholder="e.g. your-org" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="39"><datalist id="organizationOptions"></datalist><small id="savedOrgHint">Enter the GitHub organization login, not the full URL.</small></label>
+                <section class="github-auth-card" aria-labelledby="githubAuthHeading">
+                  <div class="github-auth-heading">
+                    <div><span>GITHUB AUTHENTICATION</span><strong id="githubAuthHeading">Collector access</strong></div>
+                    <div class="github-auth-status checking" id="githubAuthStatus"><i></i><span><b>Checking…</b><small>Reading server-side credential status</small></span></div>
+                  </div>
+                  <label><span>Personal access token</span><input class="secret-input" id="githubTokenInput" type="password" placeholder="********************" autocomplete="new-password" autocapitalize="none" spellcheck="false"><small>Your input is masked. The token is verified before saving and is never returned to this browser.</small></label>
+                  <div class="github-auth-actions"><button type="button" class="secondary" id="disconnectGithubButton" hidden>Disconnect</button><button type="button" class="secondary auth-save" id="saveGithubTokenButton">Save &amp; verify</button></div>
+                  <p class="form-error" id="githubAuthError"></p>
+                </section>
+                <div class="connection-note"><b>✓</b><span>The saved token is available to both scheduled refresh workers through the private Docker data volume. Use a fine-grained token with read-only repository and organization-member access.</span></div>
+              </div>
+              <p class="form-error" id="formError" role="alert"></p>
+              <div class="dialog-actions"><button type="button" data-close-settings class="secondary">Close setup</button><button id="loadOrgButton" class="primary" hidden>Add &amp; collect</button></div>
+            </form>
+          </section>
+        </section>
+
+        <section class="content" id="backlogContent" hidden>
           <div class="loading-panel" id="loadingPanel" role="status" aria-live="polite">
             <span class="loading-spinner" aria-hidden="true"></span>
             <div><strong id="loadingTitle">Loading collected report</strong><span id="loadingDetail">Reading the newest real GitHub snapshot…</span></div>
@@ -109,7 +175,7 @@
           </section>
 
           <section class="rules-strip" id="rulesSection">
-            <div class="rule-title"><span id="policyTitle">Scoring policy</span><button id="methodologyButton">Full methodology ↗</button></div>
+            <div class="rule-title"><span id="policyTitle">Scoring policy</span></div>
             <div class="rule new-rule"><i class="dot new"></i><span><b>NEW</b><em>0–6d · 0 pts</em></span></div>
             <div class="rule"><i class="dot warn"></i><span><b>WARN</b><em id="warnRuleValue">7d · 8 pts</em></span></div>
             <div class="rule"><i class="dot crit"></i><span><b>CRIT</b><em id="critRuleValue">30d · 25 pts</em></span></div>
@@ -243,7 +309,7 @@
                 <div class="person-forecast-card" id="personForecastCard" data-direction="unknown">
                   <div><span>DETERMINISTIC TREND</span><strong id="personForecastTitle">Waiting for enough history</strong></div>
                   <p id="personForecastDetail">The forecast needs at least three observed days.</p>
-                  <small id="personForecastMethod">No LLM is used for this calculation.</small>
+                  <small id="personForecastMethod">Calculated from saved daily scores.</small>
                 </div>
                 <div class="calendar-heatmap" aria-label="Personal daily score and severity matrix">
                   <div class="calendar-matrix person-history-matrix" id="personHistoryHeatmapDays" role="grid" aria-label="Personal score and severity by day"></div>
@@ -445,7 +511,7 @@
           </section>
 
           <footer>
-            <span>Read-only GitHub access · Backlog and test execution classification are deterministic · LLM text is evidence-bound</span>
+            <span>Read-only GitHub access · Deterministic backlog scoring and test classification</span>
             <span>Draft v0.3</span>
           </footer>
         </section>
@@ -456,44 +522,6 @@
       <article class="repository-detail" id="repositoryDetail" hidden></article>
     </dialog>
 
-    <dialog id="settingsDialog">
-      <form method="dialog" id="settingsForm">
-        <div class="dialog-head"><div><span>LIVE DATA</span><h2>Connect a GitHub org</h2></div><button type="button" data-close-settings aria-label="Close organization dialog">×</button></div>
-        <p>Administrator access is required to connect organizations or change the collector credential. Reports remain visible to everyone.</p>
-        <section class="admin-access-card" aria-labelledby="adminAccessHeading">
-          <div class="admin-access-head"><div><span>ADMIN ACCESS</span><strong id="adminAccessHeading">Checking administrator status…</strong></div><button type="button" class="secondary" id="adminLogoutButton" hidden>Sign out</button></div>
-          <div class="admin-login-fields" id="adminLoginFields" hidden>
-            <label><span>Username</span><input id="adminLoginUsername" autocomplete="username"></label>
-            <label><span>Password</span><input id="adminLoginPassword" type="password" autocomplete="current-password"></label>
-            <button type="button" class="primary" id="adminLoginButton">Sign in</button>
-          </div>
-          <div class="admin-setup-fields" id="adminSetupFields" hidden>
-            <p>Create the first administrator. To prevent someone else claiming this dashboard, confirm the GitHub token that is already connected.</p>
-            <label><span>Admin username</span><input id="adminSetupUsername" autocomplete="username" placeholder="e.g. ops-admin"></label>
-            <label><span>Admin password</span><input id="adminSetupPassword" type="password" autocomplete="new-password" placeholder="12+ characters + a number"></label>
-            <label><span>Confirm password</span><input id="adminSetupPasswordConfirm" type="password" autocomplete="new-password" placeholder="Repeat password"></label>
-            <label><span>Current GitHub token</span><input class="secret-input" id="adminSetupGithubToken" type="password" autocomplete="off" placeholder="********************"><small>This must match the token currently saved by the dashboard.</small></label>
-            <button type="button" class="primary" id="adminSetupButton">Create administrator</button>
-          </div>
-          <p class="form-error" id="adminAuthError"></p>
-        </section>
-        <div id="adminProtectedSettings" hidden>
-        <section class="github-auth-card" aria-labelledby="githubAuthHeading">
-          <div class="github-auth-heading">
-            <div><span>GITHUB AUTHENTICATION</span><strong id="githubAuthHeading">Collector access</strong></div>
-            <div class="github-auth-status checking" id="githubAuthStatus"><i></i><span><b>Checking…</b><small>Reading server-side credential status</small></span></div>
-          </div>
-          <label><span>Personal access token</span><input class="secret-input" id="githubTokenInput" type="password" placeholder="********************" autocomplete="new-password" autocapitalize="none" spellcheck="false"><small>Your input is masked. The token is verified before saving and is never returned to this browser.</small></label>
-          <div class="github-auth-actions"><button type="button" class="secondary" id="disconnectGithubButton" hidden>Disconnect</button><button type="button" class="secondary auth-save" id="saveGithubTokenButton">Save, verify & pull</button></div>
-          <p class="form-error" id="githubAuthError"></p>
-        </section>
-        <label><span>Organization</span><input id="orgInput" list="organizationOptions" placeholder="e.g. your-org" autocomplete="off"><datalist id="organizationOptions"></datalist><small id="savedOrgHint">Loading saved organizations…</small></label>
-        <div class="connection-note"><b>✓</b><span>The saved token is available to both scheduled refresh workers through the private Docker data volume. Use a fine-grained token with read-only repository and organization-member access.</span></div>
-        </div>
-        <p class="form-error" id="formError"></p>
-        <div class="dialog-actions"><button type="button" data-close-settings class="secondary">Cancel</button><button id="loadOrgButton" class="primary" hidden>Add & load org</button></div>
-      </form>
-    </dialog>
 
     <section id="settingsPage" class="settings-page" aria-labelledby="deliverySettingsHeading" hidden>
       <form id="scheduleForm" class="settings-page-form">
@@ -564,20 +592,6 @@
         <div class="dialog-actions settings-page-actions"><button id="saveScheduleButton" class="primary">Save schedule</button></div>
       </form>
     </section>
-
-    <dialog id="methodologyDialog">
-      <form method="dialog">
-        <div class="dialog-head"><div><span>HELP</span><h2>Scoring & methodology</h2></div><button value="cancel">×</button></div>
-        <div class="method-list">
-          <div><b>01</b><p><strong>Three buckets.</strong> Assigned open issues, authored open PRs, and unanswered requested reviews. The same PR can create an author action and reviewer actions.</p></div>
-          <div><b>02</b><p><strong>Age.</strong> NEW is a zero-point grace window for the first 7 days. WARN starts at day 7, CRIT at 30, NUKE at 90. Issues and authored PRs use creation time while NEW, then last update; reviews use the review-request event time.</p></div>
-          <div><b>03</b><p><strong>GHOST.</strong> CodeRabbit or Qodo interacted, but the comments and reviews contain zero human replies. GHOST multiplies the item score by 1.75.</p></div>
-          <div><b>04</b><p><strong>Repo policy.</strong> <code>itim</code> starts at CRIT and gets ×2. Internal, experimental, sandbox, lab, and prototype repositories get ×0.5.</p></div>
-          <div><b>05</b><p><strong>LLM boundary.</strong> The model receives only item names, ages, scores, and flags. It explains the evidence in EN + VI; scoring remains deterministic.</p></div>
-        </div>
-        <div class="dialog-actions"><button value="default" class="primary">Clear enough</button></div>
-      </form>
-    </dialog>
 
     <div class="toast" id="toast" role="status"></div>
     <script src="/app.js" type="module"></script>

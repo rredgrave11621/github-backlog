@@ -47,6 +47,17 @@ test("snapshot preparation marks the source and adds grounded summaries", () => 
   assert.equal("vi" in prepared.people[0].summary, false);
 });
 
+test("legacy summaries are regenerated without changing the stored snapshot", () => {
+  const original = fixture();
+  const legacy = { en: "A previously generated brief.", vi: "Old translation", source: "openai", model: "old-model" };
+  original.people[0].summary = legacy;
+  const prepared = prepareSnapshot(original, "example.json");
+  assert.equal(prepared.people[0].summary.source, "deterministic");
+  assert.match(prepared.people[0].summary.en, /example\/api#1/);
+  assert.deepEqual(Object.keys(prepared.people[0].summary).sort(), ["en", "source"]);
+  assert.equal(original.people[0].summary, legacy);
+});
+
 test("latest valid snapshot can be selected by organization", async () => {
   const directory = await mkdtemp(join(tmpdir(), "backlog-atlas-test-"));
   await writeFile(join(directory, "other.json"), JSON.stringify(fixture({ org: "other" })));

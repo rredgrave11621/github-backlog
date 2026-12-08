@@ -10,6 +10,8 @@ const one = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
 const navigationSections = all("[data-nav-section]");
 let activeNavId = null;
+let dashboardStarted = false;
+const organizationFromUrl = new URLSearchParams(window.location.search).get("org")?.trim() || "";
 
 function personLoginFromUrl() {
   const login = new URLSearchParams(window.location.search).get("person")?.trim();
@@ -32,7 +34,7 @@ function updatePersonUrl(login, mode = "replace") {
 
 function emptyData(source = "loading") {
   return {
-    org: localStorage.getItem("backlog-atlas-org") || "GitHub",
+    org: organizationFromUrl || localStorage.getItem("backlog-atlas-org") || "GitHub",
     source,
     generatedAt: null,
     people: [],
@@ -130,7 +132,7 @@ const state = {
   filter: "all",
   backlogSort: "neglect",
   search: "",
-  org: localStorage.getItem("backlog-atlas-org") || "",
+  org: organizationFromUrl || localStorage.getItem("backlog-atlas-org") || "",
   expandedBuckets: new Set(),
   policy: {
     version: 1,
@@ -967,7 +969,7 @@ function renderPersonForecast(forecast, { loading = false } = {}) {
     card.dataset.direction = "unknown";
     byId("personForecastTitle").textContent = "Waiting for enough history";
     byId("personForecastDetail").textContent = forecast?.reason || "The forecast needs at least three observed days.";
-    byId("personForecastMethod").textContent = `${forecast?.sampleDays || 0} observed day${forecast?.sampleDays === 1 ? "" : "s"} · no LLM is used.`;
+    byId("personForecastMethod").textContent = `${forecast?.sampleDays || 0} observed day${forecast?.sampleDays === 1 ? "" : "s"}.`;
     score.textContent = "—";
     change.textContent = "Collecting history";
     return;
@@ -1614,10 +1616,8 @@ function renderPeople() {
   byId("peopleRankingLabel").innerHTML = `<span></span>${state.backlogSort === "bot" ? "Ranked by Qodo / CodeRabbit activity" : state.backlogSort === "oldest" ? "Ranked by oldest stale item" : "Ranked by neglect"}`;
   byId("peopleList").innerHTML = people.map((person) => {
     const sharedQueue = person.id === "unassigned" || person.id === "unowned-pr" || person.id.startsWith("team-");
-    const fallback = {
-      en: `${person.name} has ${person.items.length} tracked actions totaling ${person.neglectScore} neglect points. NEW items are visible but remain at zero points through day 6.`
-    };
-    const summary = person.summary || fallback;
+    const summary = (person.summary?.source === "deterministic" && person.summary.en)
+      || `${person.name} has ${person.items.length} tracked actions totaling ${person.neglectScore} neglect points. NEW items are visible but remain at zero points through day 6.`;
     return `<article class="person-card ${person.id === "unassigned" ? "unassigned" : ""} ${sharedQueue ? "shared" : ""}">
       <div class="person-brief">
         <div class="person-head">
@@ -1625,9 +1625,9 @@ function renderPeople() {
           <div class="person-name"><strong>${escapeHtml(person.name)}</strong><span>${sharedQueue ? "shared accountability queue" : `@${escapeHtml(person.login)}`}</span></div>
           <div class="person-score"><strong>${person.neglectScore}</strong><span>neglect pts</span></div>
         </div>
-        <div class="ai-summary">
-          <span class="ai-label"><i></i>${summary.source === "openai" ? "Grounded AI brief" : "Grounded brief"}</span>
-          <p lang="en">${escapeHtml(summary.en)}</p>
+        <div class="person-summary">
+          <span class="summary-label">Backlog summary</span>
+          <p lang="en">${escapeHtml(summary)}</p>
         </div>
       </div>
       ${bucket(person, "issue")}
@@ -1756,6 +1756,8 @@ function syncScheduleEditor() {
 function updatePageUrl(page, open, mode = "push") {
   const url = new URL(window.location.href);
   url.pathname = open ? `/${page}` : "/";
+  if (page !== "members" || !open) url.searchParams.delete("person");
+  if (!open) url.searchParams.delete("org");
   url.hash = "";
   const next = `${url.pathname}${url.search}${url.hash}`;
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -1764,7 +1766,7 @@ function updatePageUrl(page, open, mode = "push") {
 }
 
 function dedicatedPageFromLocation() {
-  const pages = new Set(["settings", "repository-health", "members", "organization"]);
+  const pages = new Set(["backlog", "settings", "repository-health", "members", "organization"]);
   const pathPage = window.location.pathname.replace(/^\/+|\/+$/g, "");
   if (personLoginFromUrl()) {
     const url = new URL(window.location.href);
@@ -1784,6 +1786,7 @@ function dedicatedPageFromLocation() {
 }
 
 function openSettingsPage({ updateHistory = true } = {}) {
+  showDashboard();
   if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
   if (!byId("organizationPage").hidden) closeOrganizationPage({ updateHistory: false });
   syncScheduleEditor();
@@ -1821,6 +1824,7 @@ function closeSettingsPage({ updateHistory = true } = {}) {
 }
 
 function openRepositoryHealthPage({ updateHistory = true } = {}) {
+  showDashboard();
   if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
   if (!byId("organizationPage").hidden) closeOrganizationPage({ updateHistory: false });
   setActiveNav("navHealth");
@@ -1839,6 +1843,7 @@ function closeRepositoryHealthPage({ updateHistory = true } = {}) {
 }
 
 function openOrganizationPage({ updateHistory = true } = {}) {
+  showDashboard();
   if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
   if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
   byId("organizationPage").dataset.directoryMode = "organization";
@@ -1859,6 +1864,7 @@ function openOrganizationPage({ updateHistory = true } = {}) {
 }
 
 function openMembersPage({ updateHistory = true } = {}) {
+  showDashboard();
   if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
   if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
   byId("organizationPage").dataset.directoryMode = "members";
@@ -1883,15 +1889,60 @@ function closeOrganizationPage({ updateHistory = true } = {}) {
   updateActiveNavFromScroll();
 }
 
+function closeDedicatedPages() {
+  if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
+  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
+  if (!byId("organizationPage").hidden) closeOrganizationPage({ updateHistory: false });
+}
+
+function setHomeVisible(visible) {
+  byId("homePage").hidden = !visible;
+  byId("backlogContent").hidden = visible;
+  byId("orgContext").hidden = visible;
+  byId("dashboardActions").hidden = visible;
+  byId("sidebarSeverity").hidden = visible;
+  byId("sidebarSourceStatus").hidden = visible;
+}
+
+function openHomePage({ updateHistory = true } = {}) {
+  closeDedicatedPages();
+  setHomeVisible(true);
+  closeSearch();
+  setActiveNav("navHome");
+  one(".sidebar").classList.remove("open");
+  if (updateHistory) {
+    updatePageUrl("home", false);
+    window.scrollTo(0, 0);
+    byId("homeHeading").focus({ preventScroll: true });
+  }
+  loadOrganizations();
+}
+
+function showDashboard() {
+  closeOrganizationSetup();
+  setHomeVisible(false);
+  startDashboardReports();
+}
+
+function openBacklogPage({ updateHistory = true } = {}) {
+  closeDedicatedPages();
+  showDashboard();
+  setActiveNav("navNeglect");
+  one(".sidebar").classList.remove("open");
+  if (updateHistory) {
+    updatePageUrl("backlog", true);
+    window.scrollTo(0, 0);
+  }
+}
+
 function syncDedicatedPageFromLocation() {
   const page = dedicatedPageFromLocation();
   if (page === "settings") return openSettingsPage({ updateHistory: false });
   if (page === "repository-health") return openRepositoryHealthPage({ updateHistory: false });
   if (page === "members") return openMembersPage({ updateHistory: false });
   if (page === "organization") return openOrganizationPage({ updateHistory: false });
-  if (!byId("settingsPage").hidden) closeSettingsPage({ updateHistory: false });
-  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage({ updateHistory: false });
-  if (!byId("organizationPage").hidden) closeOrganizationPage({ updateHistory: false });
+  if (page === "backlog") return openBacklogPage({ updateHistory: false });
+  return openHomePage({ updateHistory: false });
 }
 
 function setActiveNav(id) {
@@ -1906,17 +1957,13 @@ function setActiveNav(id) {
 }
 
 function updateActiveNavFromScroll() {
+  if (!byId("homePage").hidden) return;
   const marker = Math.min(180, window.innerHeight * .28);
   let active = navigationSections[0]?.dataset.navSection || "navNeglect";
   for (const section of navigationSections) {
     if (section.getBoundingClientRect().top <= marker) active = section.dataset.navSection;
   }
   setActiveNav(active);
-}
-
-function openHelp() {
-  setActiveNav("navHelp");
-  byId("methodologyDialog").showModal();
 }
 
 async function loadSchedule() {
@@ -2358,16 +2405,27 @@ function toast(message) {
   toast.timer = setTimeout(() => element.classList.remove("show"), 2300);
 }
 
-function openSettings() {
-  byId("orgInput").value = state.org;
+function openOrganizationSetup() {
+  if (byId("homePage").hidden) openHomePage();
+  if (byId("organizationSetup").hidden) byId("orgInput").value = "";
   byId("githubTokenInput").value = "";
   byId("formError").textContent = "";
   byId("githubAuthError").textContent = "";
   byId("adminAuthError").textContent = "";
-  byId("settingsDialog").showModal();
+  byId("organizationSetup").hidden = false;
+  byId("homeSetupButton").setAttribute("aria-expanded", "true");
+  byId("organizationSetupHeading").focus();
   loadAdminSession().then((session) => {
-    if (session?.authenticated) Promise.all([loadOrganizations(), loadGithubAuthStatus()]);
+    if (session?.authenticated) loadGithubAuthStatus();
   });
+}
+
+function closeOrganizationSetup() {
+  byId("organizationSetup").hidden = true;
+  byId("homeSetupButton").setAttribute("aria-expanded", "false");
+  for (const id of ["githubTokenInput", "adminLoginPassword", "adminSetupPassword", "adminSetupPasswordConfirm", "adminSetupGithubToken"]) {
+    byId(id).value = "";
+  }
 }
 
 function renderAdminSession(session) {
@@ -2385,6 +2443,9 @@ function renderAdminSession(session) {
       : session.configured
         ? "Administrator sign in"
         : "Checking administrator status…";
+  byId("homeSetupButton").textContent = authenticated ? "Add organization"
+    : session.configured === false ? "Set up administrator"
+      : session.configured ? "Sign in to add" : "Set up organization";
   applyDeliveryAdminAccess();
   applyTestHealthAuditAccess();
   applyContainerScanAccess();
@@ -2539,7 +2600,7 @@ async function loadGithubAuthStatus() {
   }
 }
 
-async function saveGithubAuth({ silent = false, refresh = true } = {}) {
+async function saveGithubAuth({ silent = false } = {}) {
   const token = byId("githubTokenInput").value.trim();
   if (!token) throw new Error("Paste a GitHub personal access token first.");
   const org = byId("orgInput").value.trim();
@@ -2563,30 +2624,10 @@ async function saveGithubAuth({ silent = false, refresh = true } = {}) {
     throw error;
   } finally {
     button.disabled = false;
-    button.textContent = "Save, verify & pull";
+    button.textContent = "Save & verify";
   }
-
-  if (!refresh || !org) {
-    if (!silent) toast(`GitHub connected as @${status.account.login}${org ? "" : " · add an organization to pull data"}`);
-    return status;
-  }
-
-  state.org = org;
-  localStorage.setItem("backlog-atlas-org", org);
-  byId("settingsDialog").close();
-  try {
-    const result = await runBacklogRefresh(org);
-    if (result.deferred) {
-      toast(`Token saved · ${result.message}`);
-      return { ...status, refresh: result };
-    }
-    toast(`Connected as @${status.account.login} · pulled ${state.data.summary.totalActions} actions`);
-    return { ...status, refresh: result };
-  } catch (error) {
-    console.warn(error.message);
-    toast(`Token saved, but refresh failed: ${error.message}`);
-    throw error;
-  }
+  if (!silent) toast(status.account?.login ? `GitHub connected as @${status.account.login}` : "GitHub token verified.");
+  return status;
 }
 
 async function disconnectGithubAuth() {
@@ -2608,41 +2649,65 @@ async function disconnectGithubAuth() {
 }
 
 async function loadLive() {
+  if (!state.adminSession.authenticated) return;
   const org = byId("orgInput").value.trim();
   if (!org) return void (byId("formError").textContent = "Enter a GitHub organization.");
   const button = byId("loadOrgButton");
+  if (button.disabled) return;
   button.disabled = true;
-  button.textContent = "Adding & scanning…";
+  button.textContent = "Collecting…";
   byId("formError").textContent = "";
+  const status = byId("homeCollectionStatus");
+  status.hidden = false;
+  status.textContent = `Preparing to collect ${org}…`;
   try {
-    if (byId("githubTokenInput").value.trim()) await saveGithubAuth({ silent: true, refresh: false });
-    const result = await runBacklogRefresh(org);
-    if (result.deferred) throw new Error(result.message);
-    state.org = result.org;
-    localStorage.setItem("backlog-atlas-org", result.org);
-    byId("settingsDialog").close();
-    toast(`Added ${result.org} · ${state.data.summary.totalActions} current actions`);
+    if (byId("githubTokenInput").value.trim()) await saveGithubAuth({ silent: true });
+    const result = await runBacklogRefresh(org, {
+      loadReports: false,
+      onProgress: (active, title, detail) => {
+        if (active) status.textContent = `${title} · ${detail}`;
+      }
+    });
+    if (result.deferred) {
+      status.textContent = result.message;
+      return;
+    }
+    await loadOrganizations();
+    status.textContent = `${result.org} is ready. Open its backlog from Saved organizations.`;
+    byId("orgInput").value = "";
   } catch (error) {
-    byId("formError").textContent = error.message;
+    status.textContent = error.message;
   } finally {
     button.disabled = false;
-    button.textContent = "Add & load org";
+    button.textContent = "Add & collect";
   }
 }
 
 async function loadOrganizations() {
+  const list = byId("homeOrganizations");
+  const message = byId("homeOrganizationsMessage");
   try {
     const response = await fetch("/api/organizations");
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not load saved organizations.");
-    byId("organizationOptions").innerHTML = data.organizations
+    const organizations = data.organizations;
+    byId("organizationOptions").innerHTML = organizations
       .map((organization) => `<option value="${escapeHtml(organization)}"></option>`)
       .join("");
-    byId("savedOrgHint").textContent = data.organizations.length
-      ? `Saved: ${data.organizations.join(", ")}`
-      : "Enter an organization your read-only token can access.";
+    byId("homeOrganizationCount").textContent = `${organizations.length} saved`;
+    list.innerHTML = organizations.map((org) => `<li><a href="/backlog?org=${encodeURIComponent(org)}">
+      <strong>${escapeHtml(org)}</strong><span>Open backlog <span aria-hidden="true">→</span></span>
+    </a></li>`).join("");
+    list.hidden = !organizations.length;
+    message.hidden = Boolean(organizations.length);
+    message.textContent = "No organizations saved yet. An administrator can add the first one.";
+    const openButton = byId("homeOpenBacklog");
+    openButton.hidden = !organizations.length;
+    const currentOrg = organizations.find((org) => org.toLowerCase() === state.org.toLowerCase()) || organizations[0];
+    if (currentOrg) openButton.href = `/backlog?org=${encodeURIComponent(currentOrg)}`;
   } catch (error) {
-    console.warn(error.message);
+    message.hidden = false;
+    message.textContent = error.message;
   }
 }
 
@@ -2717,8 +2782,8 @@ async function loadLatestSnapshot({ silent = false, org = state.org, fallbackToL
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-async function runBacklogRefresh(org) {
-  setLoading(true, `Refreshing ${org}`, "Queueing the authenticated GitHub collector…");
+async function runBacklogRefresh(org, { loadReports = true, onProgress = setLoading } = {}) {
+  onProgress(true, `Refreshing ${org}`, "Queueing the authenticated GitHub collector…");
   try {
     const response = await fetch("/api/backlog/refresh", {
       method: "POST",
@@ -2736,16 +2801,16 @@ async function runBacklogRefresh(org) {
       if (statusResponse.status === 404) continue;
       const status = await statusResponse.json();
       if (!statusResponse.ok) throw new Error(status.error || "Could not read refresh status.");
-      if (status.state === "running") {
-        setLoading(true, `Refreshing ${status.org || request.org}`, "Collecting stale issues, authored PRs, review requests, comments, and scores…");
+      if (status.state === "running" && status.org === request.org) {
+        onProgress(true, `Refreshing ${request.org}`, "Collecting stale issues, authored PRs, review requests, comments, and scores…");
       } else {
-        setLoading(true, `Refreshing ${request.org}`, "Waiting for the collector to start…");
+        onProgress(true, `Refreshing ${request.org}`, "Waiting for the collector to start…");
       }
 
       const matchesRequest = request.requestId && status.completedRequestId === request.requestId;
       const completedExistingRun = !request.requestId && status.lastCompletedAt && status.lastCompletedAt !== request.baselineCompletedAt;
       if (matchesRequest || completedExistingRun) {
-        await Promise.all([
+        if (loadReports) await Promise.all([
           loadLatestSnapshot({ silent: true, org: request.org }),
           loadLatestTestHealth({ silent: true, org: request.org }),
           loadLatestContainerSecurity({ silent: true, org: request.org }),
@@ -2764,9 +2829,10 @@ async function runBacklogRefresh(org) {
         return { org: request.org, deferred: true, message: `GitHub rate budget is protected, so this organization is queued but not saved yet.${retry}` };
       }
     }
-    throw new Error("The refresh is still running. The dashboard will load it automatically when ready.");
+    throw new Error(loadReports ? "The refresh is still running. The dashboard will load it automatically when ready."
+      : "Collection is still running. The organization will appear in Saved organizations when ready.");
   } finally {
-    setLoading(false);
+    onProgress(false);
   }
 }
 
@@ -3145,6 +3211,7 @@ document.addEventListener("keydown", (event) => {
   const input = byId("searchInput");
   const panel = byId("searchResults");
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    if (!byId("homePage").hidden) return;
     event.preventDefault();
     input.focus();
     if (state.search.trim()) renderSearchResults();
@@ -3171,12 +3238,16 @@ document.addEventListener("keydown", (event) => {
     : (currentIndex - 1 + entries.length) % entries.length;
   entries[nextIndex]?.focus();
 });
-["openSettings","orgSwitcher"].forEach((id) => byId(id).addEventListener("click", openSettings));
+byId("navHome").addEventListener("click", () => openHomePage());
+byId("navNeglect").addEventListener("click", () => openBacklogPage());
+byId("orgSwitcher").addEventListener("click", () => openHomePage());
+byId("openSettings").addEventListener("click", openOrganizationSetup);
+byId("homeSetupButton").addEventListener("click", openOrganizationSetup);
 byId("settingsForm").addEventListener("submit", (event) => {
   event.preventDefault();
   if (state.adminSession.authenticated) loadLive();
-  else if (state.adminSession.configured) loginAdministrator();
-  else setupAdministrator();
+  else if (state.adminSession.configured === true) loginAdministrator();
+  else if (state.adminSession.configured === false) setupAdministrator();
 });
 byId("adminLoginButton").addEventListener("click", loginAdministrator);
 byId("adminSetupButton").addEventListener("click", setupAdministrator);
@@ -3186,8 +3257,8 @@ byId("saveGithubTokenButton").addEventListener("click", () => {
 });
 byId("disconnectGithubButton").addEventListener("click", disconnectGithubAuth);
 all("[data-close-settings]").forEach((button) => button.addEventListener("click", () => {
-  byId("githubTokenInput").value = "";
-  byId("settingsDialog").close();
+  closeOrganizationSetup();
+  byId("homeSetupButton").focus();
 }));
 byId("navSettings").addEventListener("click", () => openSettingsPage());
 byId("navHealth").addEventListener("click", () => openRepositoryHealthPage());
@@ -3228,26 +3299,10 @@ byId("saveGmailButton").addEventListener("click", saveGmailConfig);
 byId("disconnectGmailButton").addEventListener("click", disconnectGmail);
 byId("sendGmailSampleButton").addEventListener("click", sendGmailPersonSample);
 byId("sendGmailManagerSampleButton").addEventListener("click", sendGmailManagerSample);
-byId("methodologyButton").addEventListener("click", openHelp);
-byId("navHelp").addEventListener("click", () => {
-  if (!byId("settingsPage").hidden) closeSettingsPage();
-  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage();
-  if (!byId("organizationPage").hidden) closeOrganizationPage();
-  openHelp();
-});
-all("[data-nav-scroll]").forEach((button) => button.addEventListener("click", () => {
-  if (!byId("settingsPage").hidden) closeSettingsPage();
-  if (!byId("repositoryHealthSection").hidden) closeRepositoryHealthPage();
-  if (!byId("organizationPage").hidden) closeOrganizationPage();
-  setActiveNav(button.id);
-  byId(button.dataset.navScroll).scrollIntoView({ behavior: "smooth", block: "start" });
-  one(".sidebar").classList.remove("open");
-}));
 all("[data-health-scroll]").forEach((button) => button.addEventListener("click", () => {
   setActiveNav("navHealth");
   byId(button.dataset.healthScroll).scrollIntoView({ behavior: "smooth", block: "start" });
 }));
-byId("methodologyDialog").addEventListener("close", updateActiveNavFromScroll);
 let scrollSpyFrame = null;
 window.addEventListener("scroll", () => {
   if (scrollSpyFrame !== null) return;
@@ -3306,19 +3361,30 @@ window.addEventListener("popstate", () => {
   if (state.selectedMemberLogin) loadPersonHistory({ login: state.selectedMemberLogin });
 });
 
-if (!hydrateReportCache()) render();
-populateTimezoneOptions(state.testHealthAudit.schedule.timezone, "testHealthAuditTimezone");
-Promise.allSettled([
-  loadPolicy(), loadLatestSnapshot({ fallbackToLatest: true }), loadLatestTestHealth(), loadLatestContainerSecurity(),
-  loadSchedule(), loadBacklogCalendar(), loadTeamForecasts(), loadTestHealthAuditStatus({ syncEditor: true }), loadContainerScanStatus({ syncEditor: true }), loadAdminSession()
-]);
+function startDashboardReports() {
+  if (dashboardStarted) return;
+  dashboardStarted = true;
+  if (!hydrateReportCache()) render();
+  populateTimezoneOptions(state.testHealthAudit.schedule.timezone, "testHealthAuditTimezone");
+  Promise.allSettled([
+    loadPolicy(), loadLatestSnapshot({ fallbackToLatest: !organizationFromUrl }), loadLatestTestHealth(), loadLatestContainerSecurity(),
+    loadSchedule(), loadBacklogCalendar(), loadTeamForecasts(), loadTestHealthAuditStatus({ syncEditor: true }), loadContainerScanStatus({ syncEditor: true })
+  ]);
+}
+
 syncDedicatedPageFromLocation();
-setInterval(() => loadLatestTestHealth({ silent: true }), CI_REFRESH_INTERVAL);
-setInterval(() => loadLatestSnapshot({ silent: true }), BACKLOG_SNAPSHOT_POLL_INTERVAL);
-setInterval(() => loadTestHealthAuditStatus(), TEST_HEALTH_AUDIT_POLL_INTERVAL);
-setInterval(() => loadContainerScanStatus(), CONTAINER_SCAN_POLL_INTERVAL);
+loadAdminSession();
+const dashboardVisible = () => byId("homePage").hidden;
+setInterval(() => { if (dashboardVisible()) loadLatestTestHealth({ silent: true }); }, CI_REFRESH_INTERVAL);
+setInterval(() => {
+  if (dashboardVisible()) loadLatestSnapshot({ silent: true });
+  else loadOrganizations();
+}, BACKLOG_SNAPSHOT_POLL_INTERVAL);
+setInterval(() => { if (dashboardVisible()) loadTestHealthAuditStatus(); }, TEST_HEALTH_AUDIT_POLL_INTERVAL);
+setInterval(() => { if (dashboardVisible()) loadContainerScanStatus(); }, CONTAINER_SCAN_POLL_INTERVAL);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
+  if (!dashboardVisible()) return void loadOrganizations();
   loadContainerScanStatus({ silent: true });
   loadLatestContainerSecurity({ silent: true });
 });

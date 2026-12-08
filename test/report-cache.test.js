@@ -53,6 +53,12 @@ test("compares report identity without reacting to loader metadata", () => {
   assert.equal(sameReport(snapshot, { ...snapshot, teamPreferencesUpdatedAt: "2026-10-08T03:00:00.000Z" }), false);
 });
 
+test("rejects v1 bundles that can contain old generated briefs and validators", () => {
+  const storage = memoryStorage();
+  storage.setItem(REPORT_CACHE_KEY, JSON.stringify({ version: 1, savedAt: 1_000, snapshot }));
+  assert.equal(readReportCache(storage, { now: 2_000 }), null);
+});
+
 test("fails closed when browser storage rejects a quota write", () => {
   const storage = { getItem: () => null, setItem: () => { throw new Error("quota"); } };
   assert.equal(writeReportCache(storage, { snapshot }), false);

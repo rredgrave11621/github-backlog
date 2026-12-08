@@ -116,7 +116,9 @@ function json(response, status, payload, headers = {}) {
 }
 
 function reportEtag(kind, report) {
-  const identity = `${kind}:${report?.org || ""}:${report?.generatedAt || ""}:${report?.teamPreferencesUpdatedAt || ""}`;
+  // The same stored snapshot now generates a different summary on read.
+  const representation = kind === "snapshot" ? "snapshot-v2" : kind;
+  const identity = `${representation}:${report?.org || ""}:${report?.generatedAt || ""}:${report?.teamPreferencesUpdatedAt || ""}`;
   const digest = createHash("sha256").update(identity).digest("base64url").slice(0, 20);
   return `"${digest}"`;
 }
@@ -194,7 +196,7 @@ function clearAdminFailures(request) {
 
 async function requireAdmin(request, response) {
   const session = await getAdminSession(adminSessionToken(request));
-  if (!session.authenticated) {
+  if (!session?.authenticated) {
     json(response, 401, { error: "Administrator login required." });
     return null;
   }
@@ -356,6 +358,7 @@ const server = createServer(async (request, response) => {
     try {
       if (request.method === "GET") {
         const session = await getAdminSession(adminSessionToken(request));
+        if (!session) return json(response, 503, { error: "MariaDB is required for administrator access." });
         return json(response, 200, { ...session, deliverySettingsAdminRequired });
       }
       if (request.method === "POST") {
@@ -385,6 +388,7 @@ const server = createServer(async (request, response) => {
     try {
       if (!adminAttemptAllowed(request)) return json(response, 429, { error: "Too many administrator setup attempts. Try again in 15 minutes." });
       const status = await getAdminSession("");
+      if (!status) return json(response, 503, { error: "MariaDB is required to set up an administrator." });
       if (status.configured) return json(response, 409, { error: "Administrator setup is already complete." });
       const body = await readJsonBody(request, 4096);
       const configuredGithubToken = await resolveGithubToken();
@@ -1064,7 +1068,7 @@ const server = createServer(async (request, response) => {
       const org = url.searchParams.get("org")?.trim() || "";
       const staleDays = Number(url.searchParams.get("staleDays") || activePolicy.severity.warn.minimumAgeDays);
       const data = await collectBacklog({ org, staleDays });
-      data.people = await summarizePeople(data.people);
+      data.people = summarizePeople(data.people);
       return json(response, 200, data);
     } catch (error) {
       return json(response, 502, {
@@ -1074,7 +1078,7 @@ const server = createServer(async (request, response) => {
   }
 
   const normalizedPath = url.pathname === "/" ? "/" : url.pathname.replace(/\/+$/, "");
-  const dashboardRoutes = new Set(["/", "/members", "/organization", "/repository-health", "/settings"]);
+  const dashboardRoutes = new Set(["/", "/backlog", "/members", "/organization", "/repository-health", "/settings"]);
   const requested = dashboardRoutes.has(normalizedPath)
     ? "index.html"
     : normalizedPath === "/acknowledge" ? "acknowledge.html" : normalizedPath.slice(1);

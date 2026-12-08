@@ -41,7 +41,7 @@ flowchart LR
     HEALTH --> DB
     SECURITY --> DB
 
-    BACKLOG --> SUMMARY[Optional EN+VI summary layer]
+    BACKLOG --> SUMMARY[Optional deterministic English briefs]
     SUMMARY --> FILES
     SUMMARY --> DB
 
@@ -98,7 +98,7 @@ The web container does not need to perform the authenticated collection itself. 
 1. Verify GitHub authentication.
 2. Run `collectBacklog()` to build all repository, member, ownership, item, bot, age, severity, and score evidence.
 3. Run `collectTestHealth()` against the same repository inventory to inspect test paths plus actual GitHub Actions runs, jobs, and runner steps.
-4. Optionally run `summarizePeople()` using only the already-computed person/item evidence.
+4. Optionally generate deterministic English briefs from the already-computed person/item evidence.
 5. Write one immutable cycle directory and its SHA-256 manifest.
 6. Persist the completed backlog, test-health report, and summaries to MariaDB in one transaction.
 
@@ -152,11 +152,11 @@ The GitHub token is passed at runtime and is not stored in the image or MariaDB.
 
 You can also add or rotate the GitHub token from **Data settings → Collector access** in the dashboard. The server verifies the token with GitHub before saving it as `/app/data/github-token` in the private `backlog-data` volume with mode `0600`. The browser never receives the saved token, and comment bodies remain unstored. A dashboard-managed token takes precedence so it can rotate an older container credential; `GH_TOKEN` remains the fallback when no dashboard token has been saved.
 
-When an organization is entered, **Save, verify & pull** immediately queues its backlog collection after GitHub accepts the token, shows collection progress, and loads the completed snapshot. **Add & load org** performs the same refresh and can also be used later without re-entering the token.
+**Save & verify** updates the collector credential without starting collection. Use **Add & collect** to queue the first backlog for the entered organization; the existing credential is reused when the token field is blank.
 
 ### Administrator access
 
-Credential changes and new-organization connections are server-protected. On first setup, **Data settings** asks for a new administrator username/password and the GitHub token already saved by the dashboard; possession of that existing token prevents an unrelated viewer from claiming admin access. Passwords are salted and hashed with `scrypt`. Eight-hour sessions are represented by random HTTP-only `SameSite=Strict` cookies, while MariaDB stores only their SHA-256 hashes and expiry times. Five failed login or setup attempts from one client trigger a 15-minute cooldown.
+Credential changes and new-organization connections are server-protected. On first setup, **Home → Set up administrator** asks for a new administrator username/password and the GitHub token already configured on the server; possession of that token prevents an unrelated viewer from claiming admin access. Passwords are salted and hashed with `scrypt`. Eight-hour sessions are represented by random HTTP-only `SameSite=Strict` cookies, while MariaDB stores only their SHA-256 hashes and expiry times. Five failed login or setup attempts from one client trigger a 15-minute cooldown.
 
 After setup, unauthenticated viewers can read reports and refresh an organization that is already registered. Only a signed-in administrator can save, rotate, or disconnect the GitHub token or connect a previously unknown organization.
 
@@ -222,17 +222,18 @@ When `MARIADB_REQUIRED=true`, a disconnected database makes this endpoint return
 npm start
 ```
 
-Open <http://localhost:4173>. Until a real snapshot exists, the app shows an empty state and asks for an organization; it does not load fictional sample data.
+Open <http://localhost:4173>. Home lists saved organizations and links to their backlog reports. On a fresh install, configure the read-only GitHub token on the Docker host, then use **Home → Set up administrator** to create the first administrator. Sign in, enter the GitHub organization login, and choose **Add & collect**. The organization appears in the list after a successful collection; the page never shows fictional sample data.
 
 ## Dashboard and API boundaries
 
-The dashboard has five user-facing areas:
+The dashboard has six user-facing areas:
 
-- **Neglect report** — organization totals, ranking, filters, severity transitions, trends, and per-person queues
-- **Organization** — a dedicated, bookmarkable `/organization` page combining active token-visible GitHub members with repository metadata, token-visible owner/team evidence, backlog totals, policy tier, test health, and image risk
+- **Home** — the default `/` page for choosing a saved organization or connecting a new one as an administrator; report requests start when a dashboard page is opened
+- **Backlog** — `/backlog` or `/backlog?org=ORG` for organization totals, ranking, filters, severity transitions, trends, and per-person queues
+- **Members** — `/members` for active GitHub members, team assignments, and personal reports
+- **Organization** — `/organization` for repository metadata, token-visible ownership evidence, backlog totals, policy tier, test health, and image risk
 - **Repository health** — a dedicated, bookmarkable `/repository-health` page with two deterministic subsections: exact `runs-in-CI`, `present-but-not-running`, and `no-tests` classifications, plus digest-pinned Trivy findings for the newest tagged GHCR package version. Image results include CRITICAL/HIGH counts, CRITICAL/HIGH-only fixable totals, explicit no-fix-patch evidence, failures, and one-package or all-package manual scans. Automatic scanning uses a configurable 12-hour per-package cooldown by default, selects the oldest expired package, runs one package at a time, and publishes each result immediately.
 - **Settings** — a dedicated, bookmarkable `/settings` page for weekly report timing, Google Chat reminder control, Google Chat webhook, Gmail account, personal sample sends, member roles, and recipient mappings
-- **Help** — scoring and interpretation guidance
 
 The browser is a view/controller over stored reports. Collection credentials remain on the server/worker side, and the browser never makes direct GitHub API calls.
 
@@ -291,13 +292,13 @@ Each cycle writes:
 
 - `backlog.json` — deterministic issues, authored PRs, review requests, ages, last-human evidence, GHOST flags, and scores
 - `test-health.json` — deterministic repository trees, detected tests, CI test commands, latest GitHub Actions runs, and health states
-- `summaries.json` — the only model-eligible artifact; EN+VI person briefs
+- `summaries.json` — deterministic English person briefs
 - `backlog.md` and `test-health.md` — rendered human-facing reports
 - `manifest.json` — artifact boundaries, byte sizes, and SHA-256 hashes
 
 The complete cycle is under `data/cycles/<cycle-id>/`. Compatibility copies of the latest backlog and test-health JSON are written to `data/` for the dashboard APIs.
 
-Use `--no-summaries` to generate only deterministic output. Run `npm run cycle -- --help` for all options.
+Use `--no-summaries` to skip the person briefs. Run `npm run cycle -- --help` for all options.
 
 ## CI workflow inventory — presence only
 
@@ -343,7 +344,7 @@ Before every scan, the worker reads GitHub's current rate-limit counters. By def
 
 The ↻ button requests a fresh server-side collection and follows its status until the new snapshot is ready. Concurrent clicks do not start overlapping scans. The app container has no GitHub token: refresh requests and worker status travel through the shared data volume.
 
-Use **Data settings → Add & load org** to register another organization. The dashboard sends the organization to the authenticated worker, waits for a successful collection, and only then saves it. Saved organizations appear as suggestions in the dialog and are all refreshed in subsequent scheduled cycles. The token must have read access to every organization you add.
+Use **Home → Add organization → Add & collect** to register another organization. The dashboard sends the organization to the authenticated worker, waits for a successful collection, and only then saves it. Saved organizations appear on Home and are refreshed in subsequent scheduled cycles. The token must have read access to every organization you add.
 
 Relevant local endpoints:
 
@@ -441,11 +442,9 @@ The **Repositories** navigation lists every repository returned by the organizat
 
 Filters cover active repositories, repositories with tracked backlog, and archived repositories. Sorting supports name, neglect score, open work, and test-health gaps. Clicking a repository name opens that repository on GitHub; clicking the arrow button opens the internal detail modal with state, ownership, test evidence, and highest-priority work.
 
-## English summaries — isolated model layer
+## English backlog summaries
 
-Set `OPENAI_API_KEY` to generate grounded English briefs through the Responses API. The default model is `gpt-5.6-sol`; override it with `OPENAI_MODEL`. When no key is present—or a model call fails—the report uses a deterministic grounded English summary.
-
-The model receives only the person name and deterministic scored-item evidence. It never receives a request to enumerate, classify, detect, count, score, or audit repositories. The test-health report never calls the model.
+Backlog briefs are generated locally from tracked items and scores. When the dashboard loads an older snapshot, it regenerates the brief without rewriting stored history. Python forecasts continue to use historical scores.
 
 ## Deterministic three-way test execution audit
 
@@ -476,7 +475,7 @@ Schedule changes require an authenticated dashboard administrator. Weekly delive
 
 The `notification-delivery` service supports two independent channels. Google Chat uses an incoming Space webhook and keeps its weekly organization report, leaderboard, mapped per-person messages, and reminder stream in Chat. Gmail uses authenticated Gmail SMTP with a Google App Password and sends one multipart HTML/plain-text personal backlog per enabled work-email mapping during the weekly cycle.
 
-Each cycle begins with the colorful organization summary, followed by a deterministic top-three human neglect leaderboard in the same thread. Shared queues and bot identities are excluded. Every ranked entry names its highest-scoring stale item and adds a short grounded EN+VI roast; ranking and evidence remain code-computed rather than model-generated.
+Each cycle begins with the colorful organization summary, followed by a deterministic top-three human neglect leaderboard in the same thread. Shared queues and bot identities are excluded. Every ranked entry names its highest-scoring stale item and adds a short English remark based on the item evidence.
 
 1. Create a Space and add the intended team members.
 2. In Google Chat, open **Apps & integrations → Add webhooks** and copy the webhook URL.
@@ -602,7 +601,7 @@ backlog-atlas/
 │   ├── repo-test-health.js        # Strict executed-test audit
 │   ├── repository-audit-schedule.js # Daily schedule and durable request queue
 │   ├── ci-inventory.js            # Workflow-file presence inventory
-│   ├── summaries.js               # Optional LLM/fallback summaries
+│   ├── summaries.js               # Deterministic English backlog briefs
 │   ├── mariadb*.js                # Connection, migrations, report store
 │   ├── snapshot-store.js          # Backlog file/DB loading
 │   ├── google-chat-*.js           # Webhook formatting and delivery state

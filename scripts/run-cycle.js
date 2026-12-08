@@ -77,10 +77,10 @@ async function main() {
 
   let summaries = { generatedAt: new Date().toISOString(), provider: "none", people: [] };
   if (options.summaries) {
-    const people = await summarizePeople(backlog.people);
+    const people = summarizePeople(backlog.people);
     summaries = {
       generatedAt: new Date().toISOString(),
-      provider: people.some((person) => person.summary.source === "openai") ? "openai-or-mixed" : "fallback",
+      provider: "deterministic",
       people: people.map((person) => ({ id: person.id, name: person.name, ...person.summary }))
     };
   }

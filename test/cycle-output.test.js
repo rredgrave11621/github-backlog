@@ -29,7 +29,7 @@ function fixtures() {
     }],
     collection: { failures: [] }
   };
-  const summaries = { provider: "fallback", people: [{ id: "alice", en: "English brief" }] };
+  const summaries = { provider: "deterministic", people: [{ id: "alice", en: "English brief" }] };
   return { backlog, testHealth, summaries };
 }
 
@@ -42,8 +42,9 @@ test("one cycle writes separated deterministic, summary, rendered, and manifest 
     await access(join(output.cycleDirectory, file));
   }
   const manifest = JSON.parse(await readFile(join(output.cycleDirectory, "manifest.json"), "utf8"));
-  assert.deepEqual(manifest.boundaries.deterministic, ["backlog.json", "test-health.json"]);
-  assert.deepEqual(manifest.boundaries.modelWritten, ["summaries.json"]);
+  assert.equal(manifest.version, 2);
+  assert.deepEqual(manifest.boundaries.deterministic, ["backlog.json", "test-health.json", "summaries.json"]);
+  assert.equal("modelWritten" in manifest.boundaries, false);
   assert.equal(manifest.artifacts["backlog.json"].sha256.length, 64);
   assert.match(await readFile(join(output.cycleDirectory, "test-health.md"), "utf8"), /No LLM is used/);
 });
