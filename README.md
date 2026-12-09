@@ -4,13 +4,27 @@ A scheduled GitHub accountability tool that generates a per-person backlog repor
 
 Backlog Atlas separates **current scoring** from **historical forecasting**. Node.js collects GitHub evidence and scores each open action using a versioned policy. Python reads the resulting scores to build history charts and a seven-day projection. The forecast never changes a score, severity, or alert.
 
+## Quick start
+
+From the cloned repository, with Docker and Compose installed, run:
+
+```sh
+docker compose up --build
+```
+
+1. Open <http://localhost:4173>. No `.env` file, host-side Node.js, or manual database setup is needed.
+2. Choose **Set up administrator** and enter the setup key printed in the Compose output.
+3. Enter your organization login and a read-only GitHub token, then choose **Add & collect**. Open the organization from Home after its first collection.
+
+For background mode, existing installations, or a custom port, see the [Docker operations guide](docs/installation.md).
+
 ## Contents
 
 - [Architecture and data flow](#how-the-components-work-together)
 - [Data lifecycle](#data-lifecycle)
 - [Accountability and scoring](#accountability-and-scoring)
 - [Seven-day forecast model](#seven-day-forecast-model)
-- [Run with Docker](#run-with-docker)
+- [Docker operations](docs/installation.md)
 - [Dashboard and API boundaries](#dashboard-and-api-boundaries)
 - [Generate both reports in one cycle](#generate-both-reports-in-one-cycle)
 - [Deterministic three-way test execution audit](#deterministic-three-way-test-execution-audit)
@@ -48,6 +62,7 @@ The major runtime components are:
 | Compose service | Container | Responsibility | Lifetime |
 |---|---|---|---|
 | `mariadb` | `backlog-atlas-mariadb` | Report index, auth state, schedules, recipient mappings, and delivery history | Long-running |
+| `db-secrets` | Compose-managed | Prepares persistent MariaDB credential files before startup | One-shot |
 | `db-init` | `backlog-atlas-db-init` | Applies checksum-protected schema migrations before dependent services start | One-shot at startup |
 | `app` | `backlog-atlas-dashboard` | Serves the static UI and local JSON API on port 4173 | Long-running |
 | `backlog-refresh` | `backlog-atlas-backlog-refresh` | Collects issues, PRs, reviews, members, owners, bot evidence, and scores every 15 minutes or on demand | Long-running |
@@ -57,12 +72,13 @@ The major runtime components are:
 | `notification-delivery` | `backlog-atlas-notification-delivery` | Sends Google Chat reports/reminders and weekly per-person Gmail summaries | Long-running |
 | `runner` | `backlog-atlas-report-runner` | Generates the complete backlog and strict test-health reports | On-demand `tools` profile |
 
-Three named volumes survive normal container recreation:
+Named volumes survive normal container recreation:
 
 | Volume | Contents |
 |---|---|
 | `backlog-data` | Immutable reports, latest-report pointers, refresh control/status files, organization registry, and private GitHub/Chat/Gmail credentials |
 | `mariadb-data` | MariaDB data files |
+| `db-secrets` | Database credential files generated at startup or initialized from explicit passwords |
 | `trivy-cache` | Trivy vulnerability databases; each image scan uses an isolated in-memory artifact cache, while registry credentials live in a temporary directory removed after each scan |
 
 ### Continuous backlog path
@@ -98,55 +114,6 @@ The five-minute `ci-refresh` component is intentionally cheaper and answers only
 
 The notification worker reads the schedule, member roles, recipient mappings, and reminder-event ledger from MariaDB, private Google Chat and Gmail credentials from `backlog-data`, and the latest reports from the shared report loaders. Administrators explicitly classify mapped members as `developer` or `manager`; Backlog Atlas does not infer employment roles from GitHub permissions. When weekly delivery is due and the backlog is fresh, Google Chat receives its organization message, leaderboard, and mapped per-person thread. Enabled developer work emails receive one personal report card: all severity and work-type totals followed by NUKE and CRIT actions ranked by points. Enabled manager work emails receive two separate messages: the organization member ranking with exactly one highest-scoring item per person, plus the manager's own personal report card. A manager with no open actions still receives a zero-action all-clear personal card. Gmail is weekly-only and never receives priority reminders or acknowledgement lifecycle mail. Google Chat handles the continuous reminder stream. Unique delivery keys and persisted send history prevent duplicates after restarts.
 
-## Run with Docker
-
-Copy `.env.example` to `.env`, replace both MariaDB passwords, then build and start the complete stack:
-
-```bash
-docker compose up --build -d
-```
-
-For upgrades after the first startup, use the synchronized deployment command:
-
-```bash
-GH_TOKEN="$(gh auth token)" GITHUB_ORG=YOUR_ORG npm run deploy:compose
-```
-
-This builds `backlog-atlas:local`, applies database migrations, and force-recreates every long-running consumer of that shared image: `app`, `backlog-refresh`, `ci-refresh`, `test-health-audit`, and `notification-delivery`. The image ID is verified after startup so one worker cannot silently remain on an older build. MariaDB and both named volumes are preserved.
-
-Open <http://localhost:4173>. MariaDB data persists in `mariadb-data`; immutable reports persist in `backlog-data`. `db-init` applies checksum-protected schema migrations before the dashboard starts. Legacy JSON history import is an explicit maintenance task (`docker compose run --rm db-init npm run db:import`) so routine image updates do not replay the full archive.
-
-Useful commands:
-
-```bash
-docker compose ps
-docker compose logs -f app
-docker compose logs -f backlog-refresh
-docker compose logs -f test-health-audit
-docker compose logs -f trivy-scan
-docker compose logs -f notification-delivery
-docker compose logs db-init
-docker compose down
-```
-
-To generate both reports from inside the container, create a local `.env` from `.env.example`, set `GITHUB_ORG` and a read-only `GH_TOKEN`, then run:
-
-```bash
-docker compose --profile tools run --rm runner
-docker compose restart app
-```
-
-The GitHub token is passed at runtime and is not stored in the image or MariaDB. To remove both database and immutable report volumes, explicitly run `docker compose down -v`; this is destructive and is not needed for normal rebuilds.
-
-You can also add or rotate the GitHub token from **Data settings → Collector access** in the dashboard. The server verifies the token with GitHub before saving it as `/app/data/github-token` in the private `backlog-data` volume with mode `0600`. The browser never receives the saved token, and comment bodies remain unstored. A dashboard-managed token takes precedence so it can rotate an older container credential; `GH_TOKEN` remains the fallback when no dashboard token has been saved.
-
-**Save & verify** updates the collector credential without starting collection. Use **Add & collect** to queue the first backlog for the entered organization; the existing credential is reused when the token field is blank.
-
-### Administrator access
-
-Credential changes and new-organization connections are server-protected. On first setup, **Home → Set up administrator** asks for a new administrator username/password and the GitHub token already configured on the server; possession of that token prevents an unrelated viewer from claiming admin access. Passwords are salted and hashed with `scrypt`. Eight-hour sessions are represented by random HTTP-only `SameSite=Strict` cookies, while MariaDB stores only their SHA-256 hashes and expiry times. Five failed login or setup attempts from one client trigger a 15-minute cooldown.
-
-After setup, unauthenticated viewers can read reports and refresh an organization that is already registered. Only a signed-in administrator can save, rotate, or disconnect the GitHub token or connect a previously unknown organization.
 
 ## MariaDB storage
 
@@ -213,7 +180,7 @@ docker compose --profile maintenance run --rm db-compact
 
 The compactor compresses legacy JSON and verifies the replacement before clearing the uncompressed copy. Where several legacy detail checkpoints exist for one organization and UTC day with compressed reports and stored hashes, it keeps the newest of those checkpoints and removes redundant derived rows. Exact report payloads and summary history stay in MariaDB. InnoDB can reuse the freed space; the host's database files may not immediately shrink.
 
-Back up both `mariadb-data` and `backlog-data` separately. Keeping data in Docker volumes across deployments does not protect it from disk loss or accidental volume deletion. See the [database design](docs/database-design.md) for table relationships, verification, and the proposed (not implemented) cold archive.
+Back up `mariadb-data`, `db-secrets`, and `backlog-data` securely. Keeping data in Docker volumes across deployments does not protect it from disk loss or accidental volume deletion. See the [database design](docs/database-design.md) for table relationships, verification, and the proposed (not implemented) cold archive.
 
 ## Run the draft
 
@@ -221,7 +188,7 @@ Back up both `mariadb-data` and `backlog-data` separately. Keeping data in Docke
 npm start
 ```
 
-Open <http://localhost:4173>. Home lists saved organizations and links to their backlog reports. On a fresh install, configure the read-only GitHub token on the Docker host, then use **Home → Set up administrator** to create the first administrator. Sign in, enter the GitHub organization login, and choose **Add & collect**. The organization appears in the list after a successful collection; the page never shows fictional sample data.
+Open <http://localhost:4173>. Home lists saved organizations and links to their backlog reports. To set up a fresh instance with Docker, follow the [Quick start](#quick-start).
 
 ## Dashboard and API boundaries
 

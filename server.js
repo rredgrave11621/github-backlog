@@ -12,6 +12,7 @@ import {
   storedGithubCredentialStatus
 } from "./lib/github-credentials.js";
 import { getAdminSession, loginAdmin, logoutAdmin, setupAdmin } from "./lib/admin-auth.js";
+import { ensureAdminSetupKey, readAdminSetupKey } from "./lib/admin-setup-key.js";
 import { summarizePeople } from "./lib/summaries.js";
 import { loadLatestSnapshot, loadSnapshotHistory } from "./lib/snapshot-store.js";
 import { buildBacklogCalendar, calendarQueryWindow, validateCalendarRequest } from "./lib/backlog-calendar.js";
@@ -359,7 +360,8 @@ const server = createServer(async (request, response) => {
       if (request.method === "GET") {
         const session = await getAdminSession(adminSessionToken(request));
         if (!session) return json(response, 503, { error: "MariaDB is required for administrator access." });
-        return json(response, 200, { ...session, deliverySettingsAdminRequired });
+        const setupMethod = !session.configured && (await resolveGithubToken() ? "github-token" : "setup-key");
+        return json(response, 200, { ...session, setupMethod: setupMethod || null, deliverySettingsAdminRequired });
       }
       if (request.method === "POST") {
         if (!adminAttemptAllowed(request)) return json(response, 429, { error: "Too many administrator login attempts. Try again in 15 minutes." });
@@ -392,9 +394,13 @@ const server = createServer(async (request, response) => {
       if (status.configured) return json(response, 409, { error: "Administrator setup is already complete." });
       const body = await readJsonBody(request, 4096);
       const configuredGithubToken = await resolveGithubToken();
-      if (!configuredGithubToken || !secretMatches(body.githubToken, configuredGithubToken)) {
+      const expected = configuredGithubToken || await readAdminSetupKey(dataDirectory);
+      const candidate = configuredGithubToken ? body.githubToken : body.setupKey;
+      if (!expected || !secretMatches(candidate, expected)) {
         recordAdminFailure(request);
-        return json(response, 403, { error: "The current GitHub token is required to create the first administrator." });
+        return json(response, 403, { error: configuredGithubToken
+          ? "The current GitHub token is required to create the first administrator."
+          : "Enter the administrator setup key from the Docker app logs." });
       }
       if (body.password !== body.confirmPassword) {
         recordAdminFailure(request);
@@ -1111,6 +1117,15 @@ const server = createServer(async (request, response) => {
   }
 });
 
+try {
+  if (mariaDbConfigured() && !(await getAdminSession(""))?.configured && !await resolveGithubToken()) {
+    const key = await ensureAdminSetupKey(dataDirectory);
+    console.log(`[setup] Administrator setup key: ${key}`);
+    console.log("[setup] Open Home → Set up administrator. This key stops working after the first administrator is created.");
+  }
+} catch (error) {
+  console.error(`[setup] Could not prepare the first administrator: ${error.message}`);
+}
 server.listen(port, () => {
   console.log(`Backlog Atlas is running at http://localhost:${port}`);
 });

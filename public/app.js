@@ -1675,8 +1675,7 @@ function render() {
     byId("scoreDelta").textContent = "Baseline";
     byId("scoreDeltaLabel").textContent = "waiting for the next snapshot";
   }
-  byId("orgName").textContent = state.data.org;
-  byId("orgInitial").textContent = state.data.org[0]?.toUpperCase() || "G";
+  renderOrganizationIdentity(state.data.org);
   const loading = state.data.source === "loading";
   const connected = state.data.source === "snapshot" || state.data.source === "live";
   byId("generatedLabel").textContent = loading ? "Loading report…" : state.data.generatedAt ? `Updated ${relativeTime(state.data.generatedAt)}` : "Not collected yet";
@@ -1698,6 +1697,24 @@ function render() {
     byId("auditDetail").textContent = `${audit.ghostItems} GHOST items validated · ${audit.duplicateActionWorkItems} multi-action items · ${audit.invalidGhosts} invalid GHOST · ${audit.botQueues} bot queues`;
     byId("auditNote").textContent = needsReview ? audit.warnings[0] : "No classification errors detected.";
   }
+}
+
+function renderOrganizationIdentity(org) {
+  byId("orgName").textContent = org;
+  byId("orgInitial").textContent = org[0]?.toUpperCase() || "G";
+  updateOrganizationAvatar(byId("orgAvatar"), org);
+}
+
+function updateOrganizationAvatar(avatar, org) {
+  const src = org !== "GitHub" && /^[A-Za-z0-9-]{1,39}$/.test(org)
+    ? `https://github.com/${encodeURIComponent(org)}.png?size=80`
+    : "";
+  if ((avatar.getAttribute("src") || "") === src) return;
+  avatar.hidden = true;
+  avatar.onload = () => { avatar.hidden = !avatar.naturalWidth; };
+  avatar.onerror = () => { avatar.hidden = true; };
+  if (src) avatar.src = src;
+  else avatar.removeAttribute("src");
 }
 
 function renderLoading() {
@@ -2422,7 +2439,7 @@ function openOrganizationSetup() {
 function closeOrganizationSetup() {
   byId("organizationSetup").hidden = true;
   byId("homeSetupButton").setAttribute("aria-expanded", "false");
-  for (const id of ["githubTokenInput", "adminLoginPassword", "adminSetupPassword", "adminSetupPasswordConfirm", "adminSetupGithubToken"]) {
+  for (const id of ["githubTokenInput", "adminLoginPassword", "adminSetupPassword", "adminSetupPasswordConfirm", "adminSetupProof"]) {
     byId(id).value = "";
   }
 }
@@ -2435,6 +2452,11 @@ function renderAdminSession(session) {
   byId("adminLogoutButton").hidden = !authenticated;
   byId("adminLoginFields").hidden = authenticated || !session.configured;
   byId("adminSetupFields").hidden = authenticated || session.configured !== false;
+  const useGithubToken = session.setupMethod === "github-token";
+  byId("adminSetupProofLabel").textContent = useGithubToken ? "Current GitHub token" : "Setup key";
+  byId("adminSetupInstructions").textContent = useGithubToken
+    ? "Confirm the GitHub token already configured on the server."
+    : "Copy the administrator setup key from the app logs shown by Docker Compose.";
   byId("adminAccessHeading").textContent = authenticated
     ? `Signed in as ${session.username}`
     : session.configured === false
@@ -2533,12 +2555,12 @@ async function setupAdministrator() {
         username: byId("adminSetupUsername").value,
         password: byId("adminSetupPassword").value,
         confirmPassword: byId("adminSetupPasswordConfirm").value,
-        githubToken: byId("adminSetupGithubToken").value
+        [state.adminSession.setupMethod === "github-token" ? "githubToken" : "setupKey"]: byId("adminSetupProof").value
       })
     });
     const session = await response.json();
     if (!response.ok) throw new Error(session.error || "Could not create the administrator.");
-    for (const id of ["adminSetupPassword", "adminSetupPasswordConfirm", "adminSetupGithubToken"]) byId(id).value = "";
+    for (const id of ["adminSetupPassword", "adminSetupPasswordConfirm", "adminSetupProof"]) byId(id).value = "";
     renderAdminSession(session);
     await Promise.all([loadOrganizations(), loadGithubAuthStatus()]);
     toast(`Administrator ${session.username} created`);
@@ -2694,9 +2716,21 @@ async function loadOrganizations() {
       .map((organization) => `<option value="${escapeHtml(organization)}"></option>`)
       .join("");
     byId("homeOrganizationCount").textContent = `${organizations.length} saved`;
-    list.innerHTML = organizations.map((org) => `<li><a href="/backlog?org=${encodeURIComponent(org)}">
-      <strong>${escapeHtml(org)}</strong><span>Open backlog <span aria-hidden="true">→</span></span>
-    </a></li>`).join("");
+    const organizationsKey = JSON.stringify(organizations);
+    if (list.dataset.organizations !== organizationsKey) {
+      list.innerHTML = organizations.map((org) => `<li><a href="/backlog?org=${encodeURIComponent(org)}">
+        <span class="home-org-name">
+          <span class="org-avatar" aria-hidden="true">
+            <span>${escapeHtml(org[0]?.toUpperCase() || "G")}</span>
+            <img data-org-login="${escapeHtml(org)}" alt="" width="32" height="32" referrerpolicy="no-referrer" hidden>
+          </span>
+          <strong>${escapeHtml(org)}</strong>
+        </span>
+        <span class="home-org-link-hint">Open backlog <span aria-hidden="true">→</span></span>
+      </a></li>`).join("");
+      list.querySelectorAll("img[data-org-login]").forEach((avatar) => updateOrganizationAvatar(avatar, avatar.dataset.orgLogin));
+      list.dataset.organizations = organizationsKey;
+    }
     list.hidden = !organizations.length;
     message.hidden = Boolean(organizations.length);
     message.textContent = "No organizations saved yet. An administrator can add the first one.";

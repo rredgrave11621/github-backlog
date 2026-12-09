@@ -49,7 +49,13 @@
           <button class="mobile-menu" id="mobileMenu" aria-label="Open navigation">☰</button>
           <div class="org-context">
             <span>GitHub organization</span>
-            <div class="org-identity"><i id="orgInitial" aria-hidden="true">G</i><b id="orgName">GitHub</b></div>
+            <div class="org-identity">
+              <span class="org-avatar" aria-hidden="true">
+                <span id="orgInitial">G</span>
+                <img id="orgAvatar" alt="" width="24" height="24" referrerpolicy="no-referrer" hidden>
+              </span>
+              <b id="orgName">GitHub</b>
+            </div>
           </div>
           <div class="top-actions">
             <div class="global-search" id="globalSearch">
@@ -96,11 +102,11 @@
                   <button type="button" class="primary" id="adminLoginButton">Sign in</button>
                 </div>
                 <div class="admin-setup-fields" id="adminSetupFields" hidden>
-                  <p>Create the first administrator by confirming the GitHub token configured on the server. On a fresh deployment, set <code>GH_TOKEN</code> on the Docker host first.</p>
+                  <p id="adminSetupInstructions">Use the administrator setup key printed in the Docker app logs.</p>
                   <label><span>Admin username</span><input id="adminSetupUsername" autocomplete="username" placeholder="e.g. ops-admin"></label>
                   <label><span>Admin password</span><input id="adminSetupPassword" type="password" autocomplete="new-password" placeholder="12+ characters + a number"></label>
                   <label><span>Confirm password</span><input id="adminSetupPasswordConfirm" type="password" autocomplete="new-password" placeholder="Repeat password"></label>
-                  <label><span>Current GitHub token</span><input class="secret-input" id="adminSetupGithubToken" type="password" autocomplete="off" placeholder="********************"><small>This must match the token configured on the server.</small></label>
+                  <label><span id="adminSetupProofLabel">Setup key</span><input class="secret-input" id="adminSetupProof" type="password" autocomplete="off" placeholder="********************"></label>
                   <button type="button" class="primary" id="adminSetupButton">Create administrator</button>
                 </div>
                 <p class="form-error" id="adminAuthError"></p>

@@ -37,8 +37,6 @@ const requestPath = resolve(dataDirectory, "backlog-refresh-request.json");
 const statusPath = resolve(dataDirectory, "backlog-refresh-status.json");
 const organizationRegistryPath = resolve(dataDirectory, "backlog-organizations.json");
 
-if (!defaultOrg) throw new Error("GITHUB_ORG is required for backlog refresh.");
-
 let stopped = false;
 let child = null;
 let lastHandledRequestId = null;
@@ -195,6 +193,7 @@ async function loop() {
       }
     } else if (Date.now() >= nextRunAt) {
       const organizations = await loadOrganizationRegistry(organizationRegistryPath, [defaultOrg]);
+      if (!organizations.length) nextRunAt = Date.now() + 10_000;
       for (const targetOrg of organizations) {
         const outcome = await attempt(null, targetOrg);
         if (outcome === "deferred" || stopped) break;

@@ -6,7 +6,7 @@ x-mariadb-environment: &mariadb-environment
   MARIADB_PORT: "3306"
   MARIADB_DATABASE: "${MARIADB_DATABASE:-backlog_atlas}"
   MARIADB_USER: "${MARIADB_USER:-backlog_atlas}"
-  MARIADB_PASSWORD: "${MARIADB_PASSWORD:-backlog-atlas-local}"
+  MARIADB_PASSWORD_FILE: /run/backlog-atlas-db/app-password
   MARIADB_CONNECTION_LIMIT: "${MARIADB_CONNECTION_LIMIT:-6}"
   MARIADB_REQUIRED: "${MARIADB_REQUIRED:-true}"
 
@@ -19,6 +19,18 @@ x-mariadb-environment: &mariadb-environment
 # - backlog-atlas-notification-delivery: scheduled Google Chat + Gmail delivery
 # - backlog-atlas-report-runner: optional one-shot full backlog + test-health report cycle
 services:
+  db-secrets:
+    image: backlog-atlas:local
+    user: "0:0"
+    environment:
+      MARIADB_PASSWORD: "${MARIADB_PASSWORD:-}"
+      MARIADB_ROOT_PASSWORD: "${MARIADB_ROOT_PASSWORD:-}"
+    volumes:
+      - db-secrets:/run/backlog-atlas-db
+      - mariadb-data:/var/lib/mysql:ro
+    command: ["node", "scripts/prepare-database-secrets.js"]
+    restart: "no"
+
   mariadb:
     container_name: backlog-atlas-mariadb
     image: "${MARIADB_IMAGE:-mariadb:11.4}"
@@ -26,10 +38,14 @@ services:
       TZ: UTC
       MARIADB_DATABASE: "${MARIADB_DATABASE:-backlog_atlas}"
       MARIADB_USER: "${MARIADB_USER:-backlog_atlas}"
-      MARIADB_PASSWORD: "${MARIADB_PASSWORD:-backlog-atlas-local}"
-      MARIADB_ROOT_PASSWORD: "${MARIADB_ROOT_PASSWORD:-backlog-atlas-root-local}"
+      MARIADB_PASSWORD_FILE: /run/backlog-atlas-db/app-password
+      MARIADB_ROOT_PASSWORD_FILE: /run/backlog-atlas-db/root-password
     volumes:
       - mariadb-data:/var/lib/mysql
+      - db-secrets:/run/backlog-atlas-db:ro
+    depends_on:
+      db-secrets:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 5s
@@ -47,6 +63,7 @@ services:
       DATA_DIR: /app/data
     volumes:
       - backlog-data:/app/data
+      - db-secrets:/run/backlog-atlas-db:ro
     depends_on:
       mariadb:
         condition: service_healthy
@@ -67,7 +84,8 @@ services:
       <<: *mariadb-environment
       NODE_ENV: production
       PORT: "4173"
-      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GITHUB_ORG: "${GITHUB_ORG:-}"
+      GH_TOKEN: "${GH_TOKEN:-}"
       GH_TOKEN_FILE: /app/data/github-token
       DATA_DIR: /app/data
       POLICY_FILE: /app/config/backlog-policy.json
@@ -79,6 +97,7 @@ services:
     volumes:
       - backlog-data:/app/data
       - ./config:/app/config:ro
+      - db-secrets:/run/backlog-atlas-db:ro
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -101,6 +120,7 @@ services:
     volumes:
       - backlog-data:/app/data
       - ./config:/app/config:ro
+      - db-secrets:/run/backlog-atlas-db:ro
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -117,7 +137,7 @@ services:
     environment:
       GH_TOKEN: "${GH_TOKEN:-}"
       GH_TOKEN_FILE: /app/data/github-token
-      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GITHUB_ORG: "${GITHUB_ORG:-}"
       GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
       CI_REFRESH_SECONDS: "${CI_REFRESH_SECONDS:-300}"
       DATA_DIR: /app/data
@@ -140,7 +160,7 @@ services:
       <<: *mariadb-environment
       GH_TOKEN: "${GH_TOKEN:-}"
       GH_TOKEN_FILE: /app/data/github-token
-      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GITHUB_ORG: "${GITHUB_ORG:-}"
       GH_CONCURRENCY: "${GH_CONCURRENCY:-4}"
       TEST_HEALTH_CONCURRENCY: "${TEST_HEALTH_CONCURRENCY:-4}"
       TEST_HEALTH_AUDIT_POLL_SECONDS: "${TEST_HEALTH_AUDIT_POLL_SECONDS:-30}"
@@ -149,6 +169,7 @@ services:
     volumes:
       - backlog-data:/app/data
       - ./config:/app/config:ro
+      - db-secrets:/run/backlog-atlas-db:ro
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -170,7 +191,7 @@ services:
       <<: *mariadb-environment
       GH_TOKEN: "${GH_TOKEN:-}"
       GH_TOKEN_FILE: /app/data/github-token
-      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GITHUB_ORG: "${GITHUB_ORG:-}"
       DATA_DIR: /app/data
       TRIVY_CACHE_DIR: /app/.cache/trivy
       CONTAINER_SCAN_POLL_SECONDS: "${CONTAINER_SCAN_POLL_SECONDS:-30}"
@@ -180,6 +201,7 @@ services:
     volumes:
       - backlog-data:/app/data
       - trivy-cache:/app/.cache/trivy
+      - db-secrets:/run/backlog-atlas-db:ro
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -198,7 +220,7 @@ services:
       <<: *mariadb-environment
       GH_TOKEN: "${GH_TOKEN:-}"
       GH_TOKEN_FILE: /app/data/github-token
-      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GITHUB_ORG: "${GITHUB_ORG:-}"
       STALE_DAYS: "${STALE_DAYS:-7}"
       GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
       BACKLOG_REFRESH_SECONDS: "${BACKLOG_REFRESH_SECONDS:-900}"
@@ -209,6 +231,7 @@ services:
     volumes:
       - backlog-data:/app/data
       - ./config:/app/config:ro
+      - db-secrets:/run/backlog-atlas-db:ro
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -225,7 +248,7 @@ services:
       disable: true
     environment:
       <<: *mariadb-environment
-      GITHUB_ORG: "${GITHUB_ORG:-svtechnmaa}"
+      GITHUB_ORG: "${GITHUB_ORG:-}"
       GOOGLE_CHAT_WEBHOOK_FILE: /app/data/google-chat-webhook
       GMAIL_CONFIG_FILE: /app/data/gmail.json
       NOTIFICATION_POLL_SECONDS: "${NOTIFICATION_POLL_SECONDS:-30}"
@@ -237,6 +260,7 @@ services:
     volumes:
       - backlog-data:/app/data
       - ./config:/app/config:ro
+      - db-secrets:/run/backlog-atlas-db:ro
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -254,6 +278,8 @@ services:
     environment:
       <<: *mariadb-environment
       MARIADB_COMPACTION_BATCH_SIZE: "${MARIADB_COMPACTION_BATCH_SIZE:-25}"
+    volumes:
+      - db-secrets:/run/backlog-atlas-db:ro
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -267,3 +293,4 @@ volumes:
   backlog-data:
   mariadb-data:
   trivy-cache:
+  db-secrets:

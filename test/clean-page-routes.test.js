@@ -38,6 +38,8 @@ test("Home lists organizations without showing or loading the dashboard", async 
   assert.match(script, /return openHomePage\(\{ updateHistory: false \}\)/);
   assert.match(script, /function showDashboard\(\)[\s\S]{0,150}startDashboardReports\(\)/);
   assert.match(script, /href="\/backlog\?org=\$\{encodeURIComponent\(org\)\}"/);
+  assert.match(script, /class="home-org-name">\s*<span class="org-avatar" aria-hidden="true">[\s\S]{0,200}<img data-org-login=/);
+  assert.match(script, /updateOrganizationAvatar\(avatar, avatar\.dataset\.orgLogin\)/);
   assert.match(script, /function loadLive\(\) \{\s*if \(!state\.adminSession\.authenticated\) return;/);
 });
 
@@ -58,7 +60,10 @@ test("the current organization is displayed as a noninteractive header label", a
     readFile(new URL("../public/index.html", import.meta.url), "utf8"),
     readFile(new URL("../public/app.js", import.meta.url), "utf8")
   ]);
-  assert.match(html, /<div class="org-identity"><i[^>]+>G<\/i><b id="orgName">GitHub<\/b><\/div>/);
-  assert.match(script, /byId\("orgName"\)\.textContent = state\.data\.org/);
+  assert.match(html, /<div class="org-identity">\s*<span class="org-avatar" aria-hidden="true">\s*<span id="orgInitial">G<\/span>\s*<img id="orgAvatar"[^>]*hidden>\s*<\/span>\s*<b id="orgName">GitHub<\/b>/);
+  assert.match(script, /renderOrganizationIdentity\(state\.data\.org\)/);
+  assert.match(script, /https:\/\/github\.com\/\$\{encodeURIComponent\(org\)\}\.png\?size=80/);
+  assert.match(script, /updateOrganizationAvatar\(byId\("orgAvatar"\), org\)/);
+  assert.match(script, /avatar\.onerror = \(\) => \{ avatar\.hidden = true;/);
   assert.doesNotMatch(html + script, /orgSwitcher/);
 });

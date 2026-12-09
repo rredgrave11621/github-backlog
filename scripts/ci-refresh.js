@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
+import { resolve } from "node:path";
+import { loadOrganizationRegistry } from "../lib/organization-registry.js";
 
-const org = process.env.GITHUB_ORG || "";
+const defaultOrg = process.env.GITHUB_ORG || "";
 const intervalSeconds = Number(process.env.CI_REFRESH_SECONDS || 300);
 const dataDirectory = process.env.DATA_DIR || "data";
+const organizationRegistryPath = resolve(dataDirectory, "backlog-organizations.json");
 const concurrency = process.env.GH_CONCURRENCY || "6";
 
-if (!org) throw new Error("GITHUB_ORG is required for CI inventory refresh.");
 if (!Number.isInteger(intervalSeconds) || intervalSeconds < 60 || intervalSeconds > 86_400) {
   throw new Error("CI_REFRESH_SECONDS must be an integer between 60 and 86400.");
 }
@@ -14,7 +16,7 @@ let stopped = false;
 let child = null;
 let timer = null;
 
-function collect() {
+function collect(org) {
   return new Promise((resolve) => {
     const startedAt = new Date();
     console.log(`[ci-refresh] starting ${org} inventory at ${startedAt.toISOString()}`);
@@ -34,7 +36,14 @@ function collect() {
 }
 
 async function loop() {
-  await collect();
+  try {
+    for (const org of await loadOrganizationRegistry(organizationRegistryPath, [defaultOrg])) {
+      if (stopped) break;
+      await collect(org);
+    }
+  } catch (error) {
+    console.error(`[ci-refresh] could not read saved organizations: ${error.message}`);
+  }
   if (stopped) return;
   console.log(`[ci-refresh] next scan in ${intervalSeconds} seconds`);
   timer = setTimeout(loop, intervalSeconds * 1000);
