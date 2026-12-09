@@ -227,7 +227,7 @@ Open <http://localhost:4173>. Home lists saved organizations and links to their 
 
 The dashboard has six user-facing areas:
 
-- **Home** — the default `/` page for choosing a saved organization or connecting a new one as an administrator; report requests start when a dashboard page is opened
+- **Home** — the default `/` page for choosing a saved organization or connecting a new one as an administrator; dashboard navigation and report requests stay out of the way until opening an organization
 - **Backlog** — `/backlog` or `/backlog?org=ORG` for organization totals, ranking, filters, severity transitions, trends, and per-person queues
 - **Members** — `/members` for active GitHub members, team assignments, and personal reports
 - **Organization** — `/organization` for repository metadata, token-visible ownership evidence, backlog totals, policy tier, test health, and image risk
@@ -533,6 +533,8 @@ Schedule changes require an authenticated dashboard administrator. Weekly delive
 ## Google Chat and Gmail delivery
 
 The `notification-delivery` service supports two independent channels. Google Chat uses an incoming Space webhook and keeps its weekly organization report, leaderboard, mapped per-person messages, and reminder stream in Chat. Gmail uses authenticated Gmail SMTP with a Google App Password and sends one multipart HTML/plain-text personal backlog per enabled work-email mapping during the weekly cycle.
+
+Gmail report links use `BACKLOG_DASHBOARD_URL` as their base. Personal cards open `/members?org=ORG&person=LOGIN`. The manager card opens `/backlog?org=ORG`, and each ranked member links directly to their personal dashboard. The base URL must be reachable by recipients.
 
 Each cycle begins with the colorful organization summary, followed by a deterministic top-three human neglect leaderboard in the same thread. Shared queues and bot identities are excluded. Every ranked entry names its highest-scoring stale item and adds a short English remark based on the item evidence.
 

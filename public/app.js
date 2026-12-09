@@ -1896,12 +1896,11 @@ function closeDedicatedPages() {
 }
 
 function setHomeVisible(visible) {
+  byId("appShell").classList.toggle("home-layout", visible);
   byId("homePage").hidden = !visible;
   byId("backlogContent").hidden = visible;
-  byId("orgContext").hidden = visible;
-  byId("dashboardActions").hidden = visible;
-  byId("sidebarSeverity").hidden = visible;
-  byId("sidebarSourceStatus").hidden = visible;
+  byId("dashboardSidebar").hidden = visible;
+  byId("dashboardTopbar").hidden = visible;
 }
 
 function openHomePage({ updateHistory = true } = {}) {
@@ -2701,10 +2700,6 @@ async function loadOrganizations() {
     list.hidden = !organizations.length;
     message.hidden = Boolean(organizations.length);
     message.textContent = "No organizations saved yet. An administrator can add the first one.";
-    const openButton = byId("homeOpenBacklog");
-    openButton.hidden = !organizations.length;
-    const currentOrg = organizations.find((org) => org.toLowerCase() === state.org.toLowerCase()) || organizations[0];
-    if (currentOrg) openButton.href = `/backlog?org=${encodeURIComponent(currentOrg)}`;
   } catch (error) {
     message.hidden = false;
     message.textContent = error.message;
@@ -3240,7 +3235,6 @@ document.addEventListener("keydown", (event) => {
 });
 byId("navHome").addEventListener("click", () => openHomePage());
 byId("navNeglect").addEventListener("click", () => openBacklogPage());
-byId("orgSwitcher").addEventListener("click", () => openHomePage());
 byId("openSettings").addEventListener("click", openOrganizationSetup);
 byId("homeSetupButton").addEventListener("click", openOrganizationSetup);
 byId("settingsForm").addEventListener("submit", (event) => {

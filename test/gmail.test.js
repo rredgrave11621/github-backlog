@@ -147,6 +147,8 @@ test("selects the highest action count deterministically and renders only that p
   assert.ok(message.text.indexOf("example/core#12") < message.text.indexOf("example/core#10"));
   assert.ok(message.text.indexOf("example/core#10") < message.text.indexOf("example/api#11"));
   assert.match(message.html, /personal report card/);
+  assert.match(message.text, /Personal dashboard: https:\/\/backlog\.example\.com\/members\?org=example&person=bob/);
+  assert.match(message.html, /href="https:\/\/backlog\.example\.com\/members\?org=example&amp;person=bob"[^>]*>Open personal dashboard<\/a>/);
   assert.match(message.html, /example\/core#12/);
   assert.match(message.html, /example\/api#11/);
   assert.doesNotMatch(message.html, /example\/web#8/);
@@ -194,6 +196,19 @@ test("renders the manager summary as a score ranking with only one top item per 
   assert.match(message.html, /border-left:4px solid #e11d48/);
   assert.match(message.html, /background:#fff1f3/);
   assert.match(message.html, /background:#9f1239;color:#fff/);
+  assert.match(message.text, /Organization dashboard: https:\/\/backlog\.example\.com\/backlog\?org=example/);
+  assert.match(message.html, /href="https:\/\/backlog\.example\.com\/backlog\?org=example"[^>]*>Open organization backlog<\/a>/);
+  assert.match(message.html, /href="https:\/\/backlog\.example\.com\/members\?org=example&amp;person=bob"[^>]*>@bob<\/a>/);
+});
+
+test("email report links retain an internal base path and drop stale query parameters", () => {
+  const message = buildGmailPersonBacklogMessage(backlog, backlog.people[0], {
+    dashboardUrl: "http://backlog.example.com:4173/atlas/?org=another#old"
+  });
+  assert.match(message.text, /Personal dashboard: http:\/\/backlog\.example\.com:4173\/atlas\/members\?org=example&person=alice$/);
+  const noDashboard = buildGmailManagerSummaryMessage(backlog, { dashboardUrl: "javascript:alert(1)" });
+  assert.doesNotMatch(noDashboard.html, /Open organization backlog|href="javascript:/);
+  assert.doesNotMatch(noDashboard.text, /Organization dashboard:/);
 });
 
 test("renders an all-clear personal report for a manager with no open actions", () => {

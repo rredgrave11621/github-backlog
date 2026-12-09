@@ -11,8 +11,8 @@
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <div class="app-shell">
-      <aside class="sidebar">
+    <div class="app-shell home-layout" id="appShell">
+      <aside class="sidebar" id="dashboardSidebar" hidden>
         <a class="brand" href="/" aria-label="Backlog Atlas home">
           <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
           <span>Backlog<br>Atlas</span>
@@ -27,7 +27,7 @@
           <button class="nav-item" id="navSettings"><span>⚙</span> Settings</button>
         </nav>
 
-        <div class="severity-key" id="sidebarSeverity" hidden>
+        <div class="severity-key">
           <span>Severity</span>
           <div><i class="dot new"></i><b>NEW</b><small>0–6d</small></div>
           <div><i class="dot warn"></i><b>WARN</b><small>7–29d</small></div>
@@ -36,7 +36,7 @@
         </div>
 
         <div class="sidebar-foot">
-          <div class="source-status" id="sidebarSourceStatus" hidden>
+          <div class="source-status">
             <span class="status-dot"></span>
             <div><strong id="sourceLabel">Loading data</strong><small id="sourceHint">Reading the latest snapshot</small></div>
           </div>
@@ -45,30 +45,27 @@
       </aside>
 
       <main>
-        <header class="topbar">
+        <header class="topbar" id="dashboardTopbar" hidden>
           <button class="mobile-menu" id="mobileMenu" aria-label="Open navigation">☰</button>
-          <div class="org-context" id="orgContext" hidden>
+          <div class="org-context">
             <span>GitHub organization</span>
-            <button id="orgSwitcher"><i id="orgInitial">G</i><b id="orgName">GitHub</b>⌄</button>
+            <div class="org-identity"><i id="orgInitial" aria-hidden="true">G</i><b id="orgName">GitHub</b></div>
           </div>
-          <div class="top-actions" id="dashboardActions" hidden>
+          <div class="top-actions">
             <div class="global-search" id="globalSearch">
               <label class="search"><span>⌕</span><input id="searchInput" type="search" placeholder="Search people, repos, items" autocomplete="off" aria-controls="searchResults" aria-expanded="false"><kbd>⌘K</kbd></label>
               <div class="search-results" id="searchResults" role="region" aria-label="Dashboard search results" aria-live="polite" hidden></div>
             </div>
-            <button class="refresh-button" id="refreshButton" aria-label="Refresh stale GitHub backlog" title="Refresh stale issues, PRs, and reviews now">↻</button>
+            <button class="refresh-button" id="refreshButton" aria-label="Refresh stale GitHub backlog" title="Refresh stale issues, PRs, and reviews now"><span class="refresh-icon" aria-hidden="true">↻</span></button>
             <span class="updated" id="generatedLabel">Loading report…</span>
           </div>
         </header>
 
         <section class="content home-page" id="homePage" aria-labelledby="homeHeading">
           <header class="home-hero">
-            <div>
-              <p class="kicker"><span></span> GitHub accountability</p>
-              <h1 id="homeHeading" tabindex="-1">Backlog Atlas</h1>
-              <p>Choose a GitHub organization to open its backlog, review pending work, and see how it changes over time.</p>
-            </div>
-            <a class="secondary home-action" id="homeOpenBacklog" href="/backlog" hidden>Open backlog <span aria-hidden="true">→</span></a>
+            <p class="kicker"><span></span> GitHub accountability</p>
+            <h1 id="homeHeading" tabindex="-1">Backlog Atlas</h1>
+            <p>Choose a GitHub organization to open its backlog, review pending work, and see how it changes over time.</p>
           </header>
           <div class="home-grid">
             <section class="home-card" aria-labelledby="homeOrganizationsHeading">
