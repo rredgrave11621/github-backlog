@@ -488,7 +488,7 @@ The latest deterministic test-health JSON is available from `GET /api/test-healt
 
 ## Scheduled delivery configuration
 
-The dashboard's dedicated **Settings** page (`/settings`) provides a recurring Monday–Sunday picker, a 24-hour time control, an IANA timezone selector, and a separate continuous-reminder switch. It is a normal in-app page rather than a popup, so it can be bookmarked and supports browser Back navigation. The selected timezone controls weekly report and WARN-digest timing plus displayed timestamps; CRIT and NUKE selection runs continuously regardless of local day or hour. Existing schedules without timezone data default to `Asia/Ho_Chi_Minh`. With MariaDB configured, the choice is saved to `delivery_schedules` and mirrored to the shared data volume for rollback compatibility. It is available through:
+The dashboard's **Settings** page (`/settings`) lets you choose the weekly report day, time, and timezone, and enable Google Chat priority reminders separately. The selected timezone controls weekly delivery, the reminder work window (Monday–Friday, 08:00–17:30), and displayed timestamps. Existing schedules without timezone data default to `Asia/Ho_Chi_Minh`. With MariaDB configured, the schedule is saved to `delivery_schedules` and mirrored to the shared data volume for rollback compatibility. It is available through:
 
 ```text
 GET /api/schedule
@@ -599,7 +599,7 @@ Available commands:
 | `npm run db:migrate` | Apply MariaDB migrations |
 | `npm run db:import` | Import valid JSON history idempotently |
 | `npm run db:init` | Migrate and import |
-| `npm run check` | Parse-check the server, libraries, scripts, and browser JavaScript |
+| `npm run check` | Parse-check the server, libraries, scripts, browser JavaScript, and JavaScript tests |
 | `npm run test:model` | Run the Python analytics and prediction unit tests |
 | `npm test` | Run the Python and Node.js suites, including the analytics bridge |
 

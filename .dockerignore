@@ -6,5 +6,8 @@ node_modules
 npm-debug.log*
 previews
 test
-data/*.tmp
-data/*.partial
+models/tests
+**/__pycache__
+**/*.pyc
+data/*
+!data/.gitkeep
