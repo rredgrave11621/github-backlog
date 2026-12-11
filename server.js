@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { activePolicy, collectBacklog } from "./lib/github-backlog.js";
+import { readCookie, readJsonBody, sendJson as json, withRequestErrorBoundary } from "./lib/http-request.js";
 import { ghJson } from "./lib/gh-client.js";
 import {
   removeStoredGithubToken,
@@ -107,15 +108,6 @@ const contentTypes = {
   ".svg": "image/svg+xml"
 };
 
-function json(response, status, payload, headers = {}) {
-  response.writeHead(status, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-    ...headers
-  });
-  response.end(JSON.stringify(payload));
-}
-
 function reportEtag(kind, report) {
   // The same stored snapshot now generates a different summary on read.
   const representation = kind === "snapshot" ? "snapshot-v2" : kind;
@@ -134,17 +126,8 @@ function sendReport(request, response, report, kind) {
   return json(response, 200, report, headers);
 }
 
-function cookieValue(request, name) {
-  const cookies = String(request.headers.cookie || "").split(";");
-  for (const cookie of cookies) {
-    const [key, ...parts] = cookie.trim().split("=");
-    if (key === name) return decodeURIComponent(parts.join("="));
-  }
-  return "";
-}
-
 function adminSessionToken(request) {
-  return cookieValue(request, "backlog_atlas_admin");
+  return readCookie(request.headers.cookie, "backlog_atlas_admin");
 }
 
 function adminCookie(request, token, maxAgeSeconds) {
@@ -225,20 +208,6 @@ async function writeJsonAtomic(path, payload) {
   await rename(temporary, path);
 }
 
-async function readJsonBody(request, maximumBytes = 4096) {
-  let body = "";
-  for await (const chunk of request) {
-    body += chunk;
-    if (Buffer.byteLength(body) > maximumBytes) throw new Error("Request body is too large.");
-  }
-  if (!body) return {};
-  try {
-    return JSON.parse(body);
-  } catch {
-    throw new Error("Request body must be valid JSON.");
-  }
-}
-
 async function githubAccount(token) {
   const account = await ghJson(["api", "user"], { token, timeout: 20_000 });
   return {
@@ -289,8 +258,13 @@ async function deliverAcknowledgementConfirmation(item, acknowledgement) {
   };
 }
 
-const server = createServer(async (request, response) => {
-  const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
+async function handleRequest(request, response) {
+  let url;
+  try {
+    url = new URL(request.url, "http://localhost");
+  } catch {
+    return json(response, 400, { error: "Invalid request URL." });
+  }
 
   if (url.pathname === "/api/health") {
     const database = await checkMariaDb();
@@ -535,7 +509,7 @@ const server = createServer(async (request, response) => {
           people: classified.people,
           timeZone
         })
-      }, "team-forecasts");
+      }, "team-forecasts-v2");
     } catch (error) {
       return json(response, 400, {
         error: error instanceof Error ? error.message : "Unable to build team forecasts."
@@ -1115,7 +1089,12 @@ const server = createServer(async (request, response) => {
     response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
     response.end("Not found");
   }
-});
+}
+
+const server = createServer(withRequestErrorBoundary(handleRequest, (error) => {
+  // Don't log request URLs or raw errors here; they can contain tokens or private data.
+  console.error(`[http] Unexpected request failure (${error?.code || error?.name || "Error"}).`);
+}));
 
 try {
   if (mariaDbConfigured() && !(await getAdminSession(""))?.configured && !await resolveGithubToken()) {

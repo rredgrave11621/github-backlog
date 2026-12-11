@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadLatestSnapshot, prepareSnapshot, validateSnapshot } from "../lib/snapshot-store.js";
@@ -36,6 +36,8 @@ function fixture(overrides = {}) {
 
 test("snapshot validation rejects incomplete data", () => {
   assert.throws(() => validateSnapshot({ org: "example" }), /Invalid backlog snapshot/);
+  assert.throws(() => validateSnapshot(fixture({ people: {} })), /people must be an array/);
+  assert.throws(() => validateSnapshot(fixture({ people: [{ id: 12, items: [] }] })), /people\[0\] is invalid/);
 });
 
 test("snapshot preparation marks the source and adds grounded summaries", () => {
@@ -61,6 +63,8 @@ test("legacy summaries are regenerated without changing the stored snapshot", ()
 test("latest valid snapshot can be selected by organization", async () => {
   const directory = await mkdtemp(join(tmpdir(), "backlog-atlas-test-"));
   await writeFile(join(directory, "other.json"), JSON.stringify(fixture({ org: "other" })));
+  await mkdir(join(directory, "example-directory.json"));
+  await symlink(join(directory, "missing"), join(directory, "example-broken.json"));
   await new Promise((resolve) => setTimeout(resolve, 10));
   await writeFile(join(directory, "example.json"), JSON.stringify(fixture()));
   const loaded = await loadLatestSnapshot({ org: "example", dataDirectory: directory });

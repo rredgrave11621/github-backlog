@@ -1,5 +1,6 @@
 import { readReportCache, sameReport, writeReportCache } from "./report-cache.js";
 import { searchDashboard } from "./dashboard-search.js";
+import { buildMemberDirectory, isSharedBacklogQueue } from "./member-directory.js";
 
 const CI_REFRESH_INTERVAL = 5 * 60 * 1000;
 const BACKLOG_SNAPSHOT_POLL_INTERVAL = 60 * 1000;
@@ -717,15 +718,9 @@ function renderMembers() {
   const preserveExpandedState = renderedGroups.length > 0;
   const inventory = state.data.membership;
   const allMembers = state.data.members || [];
-  const activeMembers = allMembers.filter((member) => member.activity?.status !== "inactive");
-  const inactiveHidden = allMembers.length - activeMembers.length;
-  const members = activeMembers;
-  const backlogByLogin = new Map(
-    state.data.people
-      .filter((person) => person.login)
-      .map((person) => [person.login.toLowerCase(), person])
-  );
-  const withBacklog = activeMembers.filter((member) => (backlogByLogin.get(member.login.toLowerCase())?.items.length || 0) > 0).length;
+  const { members, backlogByLogin, inactiveHidden, backlogOnlyCount } = buildMemberDirectory({ members: allMembers, people: state.data.people });
+  const withBacklog = members.filter((member) => (backlogByLogin.get(member.login.toLowerCase())?.items?.length || 0) > 0).length;
+  const backlogOnlyLabel = backlogOnlyCount ? ` · ${backlogOnlyCount} not in visible roster` : "";
   const teamGroups = new Map();
   const ensureTeamGroup = (team) => {
     const key = team.slug || "outsource";
@@ -779,17 +774,17 @@ function renderMembers() {
   if (state.data.source === "loading") {
     byId("memberInventoryStatus").textContent = "Loading member inventory…";
   } else if (!inventory) {
-    byId("memberInventoryStatus").textContent = "Not included in this older snapshot";
+    byId("memberInventoryStatus").textContent = `Member inventory not included in this snapshot${backlogOnlyLabel}`;
   } else if (inventory.available) {
     byId("memberInventoryStatus").textContent = inventory.activity
-      ? `${activeMembers.length} shown · ${groups.length} team group${groups.length === 1 ? "" : "s"} · ${inactiveHidden} inactive hidden · ${withBacklog} with open actions`
-      : `${allMembers.length} token-visible members · ${withBacklog} with open actions`;
+      ? `${members.length} shown · ${groups.length} team group${groups.length === 1 ? "" : "s"} · ${inactiveHidden} inactive hidden · ${withBacklog} with open actions${backlogOnlyLabel}`
+      : `${allMembers.length} token-visible members · ${withBacklog} with open actions${backlogOnlyLabel}`;
     const activityTitle = inventory.activity
       ? `Inactive means no observed ${state.data.org} commits, issues, pull requests, reviews, or collected human comments during the last ${inventory.activity.windowDays || 365} days. Unknown activity remains visible.`
       : inventory?.warning || "";
     byId("memberInventoryStatus").title = [activityTitle, inventory.teams?.warning].filter(Boolean).join(" ");
   } else {
-    byId("memberInventoryStatus").textContent = "Member inventory unavailable";
+    byId("memberInventoryStatus").textContent = `Member inventory unavailable${backlogOnlyLabel}`;
   }
 
   const empty = byId("membersEmpty");
@@ -819,7 +814,7 @@ function renderMembers() {
       const memberSeverityCounts = actionSeverityCounts(backlog?.items || []);
       const memberScore = backlog?.neglectScore || 0;
       const selected = state.selectedMemberLogin?.toLowerCase() === member.login.toLowerCase();
-      const activityTitle = member.activity?.lastActivityAt ? `Last observed org activity ${relativeTime(member.activity.lastActivityAt)}` : member.activity?.status === "unknown" ? "Activity unavailable; member kept visible" : "No recent activity date available";
+      const activityTitle = member.backlogOnly ? "Has open backlog work but was not returned in the visible GitHub organization roster." : member.activity?.lastActivityAt ? `Last observed org activity ${relativeTime(member.activity.lastActivityAt)}` : member.activity?.status === "unknown" ? "Activity unavailable; member kept visible" : "No recent activity date available";
       const classification = memberTeamClassification(member);
       const memberships = [...new Map([classification.primary, ...(classification.memberships || [])]
         .filter((membership) => membership?.slug)
@@ -832,14 +827,16 @@ function renderMembers() {
         <span class="member-identity"><strong>@${escapeHtml(member.login)}</strong><small>${memberActions ? `${memberActions} open action${memberActions === 1 ? "" : "s"}${newActions ? ` · ${newActions} NEW` : ""}` : "No open actions"}</small></span>
         <span class="member-score"><b>${memberScore}</b><small>points</small></span>
         ${severityBreakdownMarkup(memberSeverityCounts, "member-severity-breakdown", `${member.login} pending actions`)}
-        <span class="member-team-chips"><span class="member-team-role is-${relationship}">${relationship}</span>${teamChips}</span>
+        <span class="member-team-chips"><span class="member-team-role ${member.backlogOnly ? "is-backlog-only" : `is-${relationship}`}">${member.backlogOnly ? "Not in visible roster" : relationship}</span>${teamChips}</span>
       </button>`;
     };
-    const primaryMembers = orderedMembers.filter((entry) => entry.relationship === "primary");
+    const primaryMembers = orderedMembers.filter((entry) => entry.relationship === "primary" && !entry.member.backlogOnly);
     const secondaryMembers = orderedMembers.filter((entry) => entry.relationship === "secondary");
+    const backlogOnlyMembers = orderedMembers.filter((entry) => entry.member.backlogOnly);
     const rosterSections = [
-      primaryMembers.length ? `<section class="team-roster-section roster-primary"><header><strong>Primary members</strong><span>${primaryMembers.length}</span></header><div class="members-grid">${primaryMembers.map(renderMemberCard).join("")}</div></section>` : "",
-      secondaryMembers.length ? `<section class="team-roster-section roster-secondary"><header><strong>Secondary members</strong><span>${secondaryMembers.length}</span></header><div class="members-grid">${secondaryMembers.map(renderMemberCard).join("")}</div></section>` : ""
+      primaryMembers.length ? `<section class="team-roster-section roster-primary"><header><strong>${team.slug === "outsource" ? "On visible roster" : "Primary members"}</strong><span>${primaryMembers.length}</span></header><div class="members-grid">${primaryMembers.map(renderMemberCard).join("")}</div></section>` : "",
+      secondaryMembers.length ? `<section class="team-roster-section roster-secondary"><header><strong>Secondary members</strong><span>${secondaryMembers.length}</span></header><div class="members-grid">${secondaryMembers.map(renderMemberCard).join("")}</div></section>` : "",
+      backlogOnlyMembers.length ? `<section class="team-roster-section roster-backlog-only"><header><strong>Not in visible roster</strong><span>${backlogOnlyMembers.length}</span></header><div class="members-grid">${backlogOnlyMembers.map(renderMemberCard).join("")}</div></section>` : ""
     ].join("");
     const forecast = forecasts.get(team.slug);
     let forecastMarkup = `<span class="team-trend unavailable"><b>—</b><small>${state.teamForecasts.loading ? "Calculating trend…" : state.teamForecasts.error ? "Trend unavailable" : "Waiting for history"}</small></span>`;
@@ -854,17 +851,17 @@ function renderMembers() {
       forecastMarkup = `<span class="team-trend unavailable"><b>—</b><small>Secondary association only</small></span>`;
     }
     const evidenceLabel = team.slug === "outsource"
-      ? `${primaryCount} member${primaryCount === 1 ? "" : "s"} without a visible GitHub team · ${actions} primary action${actions === 1 ? "" : "s"} · ${associatedScore.toLocaleString()} linked points`
+      ? `${primaryMembers.length + secondaryCount} on visible roster · ${backlogOnlyMembers.length} not in visible roster · ${actions} open action${actions === 1 ? "" : "s"}`
       : `${primaryCount} primary · ${secondaryCount} secondary · ${actions} primary action${actions === 1 ? "" : "s"} · ${associatedScore.toLocaleString()} linked points`;
-    const teamSeverityMarkup = severityBreakdownMarkup(severityCounts, "team-severity-breakdown", `${team.name || team.slug} primary roster`);
+    const teamSeverityMarkup = severityBreakdownMarkup(severityCounts, "team-severity-breakdown", team.slug === "outsource" ? "Outsource open actions" : `${team.name || team.slug} primary roster`);
     const open = preserveExpandedState ? expandedTeams.has(team.slug) : groupIndex === 0;
     return `<details class="member-team-group" data-team-slug="${escapeHtml(team.slug)}" ${open ? "open" : ""}>
       <summary>
         <span class="team-group-title"><strong>${escapeHtml(team.name || team.slug)}</strong><small>${evidenceLabel}</small>${teamSeverityMarkup}</span>
         <span class="team-group-metrics">
-          <span class="team-neglect-total"><b>${score.toLocaleString()}</b><small>primary points</small></span>
+          <span class="team-neglect-total"><b>${score.toLocaleString()}</b><small>${team.slug === "outsource" ? "neglect points" : "primary points"}</small></span>
           ${forecastMarkup}
-          <span class="team-member-count"><b>${orderedMembers.length}</b><small>linked members</small></span>
+          <span class="team-member-count"><b>${orderedMembers.length}</b><small>${team.slug === "outsource" ? "accounts" : "linked members"}</small></span>
           <i aria-hidden="true">⌄</i>
         </span>
       </summary>
@@ -896,9 +893,10 @@ function renderMemberDetail() {
   const oldest = items.length ? Math.max(...items.map((item) => item.age)) : null;
   const ghosts = items.filter((item) => item.ghost).length;
   const newActions = items.filter((item) => item.level === "new").length;
+  const accountContext = member ? `${state.data.org} member` : isSharedBacklogQueue(person) ? "Shared accountability queue" : "Outsource · not in visible roster";
   byId("memberDetailPerson").innerHTML = `
     ${avatar(subject)}
-    <span><strong>@${escapeHtml(subjectLogin)}</strong><small>${escapeHtml(state.data.org)} member · internal dashboard</small></span>`;
+    <span><strong>@${escapeHtml(subjectLogin)}</strong><small>${escapeHtml(accountContext)} · internal dashboard</small></span>`;
   byId("memberDetailSummary").textContent = items.length
     ? `${subjectLogin} owns ${items.length} open action${items.length === 1 ? "" : "s"}, including ${newActions} NEW in the 7-day grace window, totaling ${score} neglect points. Every item below comes from the deterministic GitHub snapshot.`
     : `${subjectLogin} has no tracked assigned issues, authored pull requests, or unanswered review requests in the current snapshot.`;

@@ -35,3 +35,20 @@ test("team forecasts aggregate the latest daily member scores under the current 
   assert.equal(outsource.currentScore, 0);
   assert.equal(outsource.forecast.available, false);
 });
+
+test("Outsource forecasts count backlog-only accounts but not shared queues", async () => {
+  const result = await buildTeamForecasts({
+    members: [{ login: "no-team", teams: [] }],
+    people: [
+      { login: "contributor", items: [{}, {}], neglectScore: 8 },
+      { login: "unassigned", items: [{}], neglectScore: 60 },
+      { login: "team-sre", items: [{}], neglectScore: 60 }
+    ],
+    observations: [3, 5, 8].map((score, index) => ({ login: "contributor", generatedAt: `2026-11-0${index + 1}T01:00:00.000Z`, score }))
+  });
+  const outsource = result.find((team) => team.slug === "outsource");
+  assert.equal(outsource.memberCount, 2);
+  assert.equal(outsource.currentScore, 8);
+  assert.equal(outsource.currentActions, 2);
+  assert.equal(outsource.forecast.available, true);
+});
