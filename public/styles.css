@@ -100,16 +100,26 @@ main { grid-column: 2; min-width: 0; }
 .home-action { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 0 14px; border-radius: 8px; font-size: 13px; font-weight: 800; text-decoration: none; }
 .home-admin .home-action { margin-top: 15px; }
 .home-org-list { display: grid; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; }
-.home-org-list a { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; min-height: 46px; padding: 8px 12px; border: 1px solid #d8e1d5; border-radius: 8px; color: var(--forest); background: #f8fbf6; text-decoration: none; overflow-wrap: anywhere; }
+.home-org-list li { display: flex; gap: 6px; }
+.home-org-list a { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; min-height: 46px; padding: 8px 12px; border: 1px solid #d8e1d5; border-radius: 8px; color: var(--forest); background: #f8fbf6; text-decoration: none; overflow-wrap: anywhere; }
 .home-org-list a:hover { border-color: #a3b6a5; background: #edf5eb; }
 .home-org-name { min-width: 0; display: inline-flex; align-items: center; gap: 10px; }
 .home-org-name .org-avatar { width: 32px; height: 32px; font-size: 12px; }
 .home-org-link-hint { font-size: 12px; font-weight: 750; white-space: nowrap; }
+.home-org-actions { position: relative; flex: 0 0 auto; }
+.home-org-actions summary { display: grid; place-items: center; width: 44px; height: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--forest); cursor: pointer; font: 700 22px/1 system-ui, sans-serif; list-style: none; }
+.home-org-actions summary::-webkit-details-marker { display: none; }
+.home-org-actions summary:hover, .home-org-actions[open] summary { border-color: #a3b6a5; background: #edf5eb; }
+.home-org-action-menu { position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; min-width: 175px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: white; box-shadow: var(--shadow); }
+.home-org-action-menu button { display: block; width: 100%; padding: 9px; border: 0; border-radius: 5px; background: transparent; color: var(--forest); font-size: 12px; font-weight: 750; text-align: left; white-space: nowrap; }
+.home-org-action-menu button:hover, .home-org-action-menu button:focus-visible { background: #edf5eb; }
+.home-org-action-menu [data-organization-action="remove"] { color: #a41f32; }
 .home-collection-status { margin: 16px 0 0; padding: 12px 15px; border: 1px solid #cbd9c8; border-radius: 8px; color: var(--forest); background: #edf5eb; font-size: 13px; }
 .organization-setup { max-width: 760px; margin-top: 16px; }
 .organization-setup label { display: grid; gap: 6px; min-width: 0; color: #425149; font-size: 13px; font-weight: 750; }
 .organization-setup label small { font-size: 11px; font-weight: 500; }
 .organization-setup input { width: 100%; min-width: 0; min-height: 42px; padding: 0 11px; border: 1px solid #ccd6ce; border-radius: 8px; background: white; font-size: 14px; }
+.organization-setup input[readonly] { color: #425149; background: #f4f7f3; }
 .organization-setup .github-auth-status small { overflow-wrap: anywhere; white-space: normal; }
 .organization-setup .form-error { margin: 6px 0 0; font-size: 12px; }
 .organization-setup .form-error:empty { display: none; }

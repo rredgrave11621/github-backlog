@@ -15,6 +15,7 @@ import {
   storedGithubCredentialStatus
 } from "../lib/github-credentials.js";
 import { ghRaw, withGithubOrganization } from "../lib/gh-client.js";
+import { excludeRemovedOrganizations, markOrganizationRemoved, restoreRemovedOrganization } from "../lib/organization-registry.js";
 
 const token = "github_pat_test_12345678901234567890";
 
@@ -58,6 +59,26 @@ test("a shared legacy credential never becomes a fallback on a multi-organizatio
   assert.equal(await migrateLegacyGithubToken({ directory, organizations: ["org-a", "org-b"], verify }), null);
   assert.equal(await migrateLegacyGithubToken({ directory, organizations: ["org-a"], verify }), null);
   assert.deepEqual(await listConfiguredGithubOrganizations(directory), []);
+});
+
+test("a removed organization is hidden and cannot collect, even if an old credential or history remains", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "backlog-atlas-auth-"));
+  await saveStoredGithubToken("org-a", token, directory);
+  await saveStoredGithubToken("org-b", token, directory);
+  await markOrganizationRemoved("ORG-A", directory);
+  await markOrganizationRemoved("org-a", directory);
+  assert.deepEqual(await excludeRemovedOrganizations(["Org-A", "org-b"], directory), ["org-b"]);
+  assert.deepEqual(await listConfiguredGithubOrganizations(directory), ["org-b"]);
+  assert.equal(await readStoredGithubToken("org-a", directory), null);
+  assert.equal((await storedGithubCredentialStatus("org-a", directory)).configured, false);
+  assert.equal(await readStoredGithubToken("org-b", directory), token);
+
+  await removeStoredGithubToken("org-a", directory);
+  await saveStoredGithubToken("org-a", `${token}_replacement`, directory);
+  assert.equal(await readStoredGithubToken("org-a", directory), null);
+  await restoreRemovedOrganization("org-a", directory);
+  assert.equal(await readStoredGithubToken("org-a", directory), `${token}_replacement`);
+  assert.deepEqual(await listConfiguredGithubOrganizations(directory), ["org-a", "org-b"]);
 });
 
 test("GitHub calls reject missing scoped tokens before starting the CLI", async (t) => {

@@ -39,7 +39,14 @@ import {
   validateContainerScanSchedule
 } from "./lib/container-security-store.js";
 import { loadLatestCiInventory } from "./lib/ci-inventory-store.js";
-import { loadOrganizationRegistry, mergeOrganizations, normalizeOrganization } from "./lib/organization-registry.js";
+import {
+  excludeRemovedOrganizations,
+  loadOrganizationRegistry,
+  markOrganizationRemoved,
+  mergeOrganizations,
+  normalizeOrganization,
+  restoreRemovedOrganization
+} from "./lib/organization-registry.js";
 import { defaultDeliverySchedule, validateDeliverySchedule } from "./lib/delivery-schedule.js";
 import { checkMariaDb, closeMariaDbPool, mariaDbConfigured, mariaDbRequired } from "./lib/mariadb.js";
 import {
@@ -99,6 +106,7 @@ const organizationRegistryPath = resolve(dataDirectory, "backlog-organizations.j
 const deliverySchedulePath = resolve(dataDirectory, "delivery-schedule.json");
 const dashboardUrl = String(process.env.BACKLOG_DASHBOARD_URL || "").trim();
 const adminFailures = new Map();
+const organizationChanges = new Set();
 const ADMIN_FAILURE_WINDOW_MS = 15 * 60 * 1000;
 const ADMIN_MAX_FAILURES = 5;
 const deliverySettingsAdminRequired = !/^(0|false|no|off)$/i.test(
@@ -241,6 +249,27 @@ async function verifyOrganizationGithubToken(org, token) {
 
 function githubDisconnectedError(org) {
   return { error: `No GitHub token is connected for ${org}. Connect it from Home as an administrator.` };
+}
+
+async function changeOrganization(org, response, operation) {
+  if (organizationChanges.has(org)) return json(response, 409, { error: "Another change for this organization is in progress." });
+  organizationChanges.add(org);
+  try {
+    return await operation();
+  } finally {
+    organizationChanges.delete(org);
+  }
+}
+
+async function loadSavedOrganizations() {
+  const fileOrganizations = await loadOrganizationRegistry(organizationRegistryPath, await listConfiguredGithubOrganizations(dataDirectory));
+  let databaseOrganizations = [];
+  try {
+    databaseOrganizations = await listOrganizationsFromMariaDb();
+  } catch (error) {
+    console.warn(`[storage] MariaDB organization read failed: ${error.message}`);
+  }
+  return excludeRemovedOrganizations([...fileOrganizations, ...databaseOrganizations], dataDirectory);
 }
 
 async function deliverAcknowledgementConfirmation(item, acknowledgement) {
@@ -419,25 +448,35 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === "PUT") {
-      let account;
-      try {
-        account = await verifyOrganizationGithubToken(org, token);
-      } catch (error) {
-        return json(response, 400, { error: githubAuthError(error) });
-      }
-      try {
-        const saved = await saveStoredGithubToken(org, token, dataDirectory);
-        return json(response, 200, { org, ...saved, valid: true, account });
-      } catch {
-        return json(response, 500, { error: "Unable to save this organization's GitHub token." });
-      }
+      return changeOrganization(org, response, async () => {
+        let account;
+        try {
+          account = await verifyOrganizationGithubToken(org, token);
+        } catch (error) {
+          return json(response, 400, { error: githubAuthError(error) });
+        }
+        try {
+          const saved = await saveStoredGithubToken(org, token, dataDirectory);
+          await restoreRemovedOrganization(org, dataDirectory);
+          return json(response, 200, { org, ...saved, valid: true, account });
+        } catch {
+          return json(response, 500, { error: "Unable to save this organization's GitHub token." });
+        }
+      });
+    }
+
+    if (request.method === "DELETE") {
+      return changeOrganization(org, response, async () => {
+        try {
+          await removeStoredGithubToken(org, dataDirectory);
+          return json(response, 200, { org, configured: false, valid: false, updatedAt: null });
+        } catch {
+          return json(response, 500, { error: "Unable to disconnect this organization's token." });
+        }
+      });
     }
 
     try {
-      if (request.method === "DELETE") {
-        await removeStoredGithubToken(org, dataDirectory);
-        return json(response, 200, { org, configured: false, valid: false, updatedAt: null });
-      }
       const stored = await storedGithubCredentialStatus(org, dataDirectory);
       if (!stored.configured) return json(response, 200, { org, ...stored, valid: false });
       const savedToken = await readStoredGithubToken(org, dataDirectory);
@@ -718,20 +757,36 @@ async function handleRequest(request, response) {
   }
 
   if (url.pathname === "/api/organizations") {
-    if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
-    try {
-      const fileOrganizations = await loadOrganizationRegistry(organizationRegistryPath, await listConfiguredGithubOrganizations(dataDirectory));
-      let databaseOrganizations = [];
+    if (request.method === "GET") {
       try {
-        databaseOrganizations = await listOrganizationsFromMariaDb();
+        return json(response, 200, { organizations: await loadSavedOrganizations() });
       } catch (error) {
-        console.warn(`[storage] MariaDB organization read failed: ${error.message}`);
+        return json(response, 500, { error: error instanceof Error ? error.message : "Unable to load organizations." });
       }
-      const organizations = [...new Set([...fileOrganizations, ...databaseOrganizations])].sort((a, b) => a.localeCompare(b));
-      return json(response, 200, { organizations });
-    } catch (error) {
-      return json(response, 500, { error: error instanceof Error ? error.message : "Unable to load organizations." });
     }
+    if (request.method !== "DELETE") return json(response, 405, { error: "Method not allowed." });
+    if (!await requireAdmin(request, response)) return;
+    let org;
+    try {
+      org = normalizeOrganization(url.searchParams.get("org"));
+    } catch (error) {
+      return json(response, 400, { error: error.message });
+    }
+    return changeOrganization(org, response, async () => {
+      try {
+        if (!(await loadSavedOrganizations()).includes(org)) return json(response, 404, { error: "This organization is not saved." });
+        await markOrganizationRemoved(org, dataDirectory);
+        try {
+          await removeStoredGithubToken(org, dataDirectory);
+        } catch (error) {
+          await restoreRemovedOrganization(org, dataDirectory);
+          throw error;
+        }
+        return json(response, 200, { org, removed: true, historyKept: true });
+      } catch {
+        return json(response, 500, { error: "Unable to remove this organization from Backlog Atlas." });
+      }
+    });
   }
 
   if (url.pathname === "/api/schedule") {
@@ -997,7 +1052,7 @@ async function handleRequest(request, response) {
       ]);
       const organization = normalizeOrganization(body.org);
       const connected = await listConfiguredGithubOrganizations(dataDirectory);
-      const organizations = await loadOrganizationRegistry(organizationRegistryPath, connected);
+      const organizations = await excludeRemovedOrganizations(await loadOrganizationRegistry(organizationRegistryPath, connected), dataDirectory);
       const existingOrganization = organizations.some((entry) => entry.toLowerCase() === organization.toLowerCase());
       if (!existingOrganization && !await requireAdmin(request, response)) return;
       if (!connected.includes(organization)) return json(response, 409, githubDisconnectedError(organization));

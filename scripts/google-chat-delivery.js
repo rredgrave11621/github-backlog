@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { closeMariaDbPool } from "../lib/mariadb.js";
 import { loadDeliveryScheduleFromMariaDb, listOrganizationsFromMariaDb } from "../lib/mariadb-report-store.js";
+import { excludeRemovedOrganizations } from "../lib/organization-registry.js";
 import {
   claimGoogleChatDelivery,
   completeGoogleChatDelivery,
@@ -405,7 +406,7 @@ async function loop() {
       ]);
       if (webhook || gmail) {
         const configured = process.env.GITHUB_ORG ? [process.env.GITHUB_ORG] : [];
-        const organizations = [...new Set([...configured, ...await listOrganizationsFromMariaDb()])];
+        const organizations = await excludeRemovedOrganizations([...configured, ...await listOrganizationsFromMariaDb()], dataDirectory);
         for (const org of organizations) {
           await deliverOrganization(org, { webhook, gmail });
           if (webhook) {

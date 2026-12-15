@@ -131,6 +131,7 @@ const state = {
   repositorySort: "name",
   selectedRepository: null,
   adminSession: { configured: null, authenticated: false, username: null, deliverySettingsAdminRequired: true },
+  organizationSettingsOrg: null,
   filter: "all",
   backlogSort: "neglect",
   search: "",
@@ -2472,25 +2473,54 @@ function toast(message) {
   toast.timer = setTimeout(() => element.classList.remove("show"), 2300);
 }
 
-function openOrganizationSetup() {
+function syncOrganizationSetupButtons() {
+  const open = !byId("organizationSetup").hidden;
+  const selectedOrg = state.organizationSettingsOrg;
+  byId("homeSetupButton").setAttribute("aria-expanded", String(open && !selectedOrg));
+  all("[data-organization-actions]").forEach((menu) => {
+    menu.hidden = !state.adminSession.authenticated;
+    if (menu.hidden) menu.open = false;
+  });
+}
+
+function closeOrganizationMenus(except = null) {
+  all("[data-organization-actions][open]").forEach((menu) => {
+    if (menu !== except) menu.open = false;
+  });
+}
+
+function openOrganizationSetup({ org = null } = {}) {
+  if (org && !state.adminSession.authenticated) return;
   if (byId("homePage").hidden) openHomePage();
-  if (byId("organizationSetup").hidden) byId("orgInput").value = "";
+  githubAuthRevision += 1;
+  state.organizationSettingsOrg = org;
+  byId("orgInput").value = org || "";
+  byId("orgInput").readOnly = Boolean(org);
+  byId("savedOrgHint").textContent = org ? "Changes apply only to this organization." : "Enter the GitHub organization login, not the full URL.";
+  byId("organizationSetupHeading").textContent = org ? `Settings for ${org}` : "Connect a GitHub organization";
+  byId("organizationSetupDescription").textContent = org
+    ? "Replace or disconnect the GitHub token for this organization. Saved reports are kept."
+    : "Create the administrator first, then connect each organization with its own GitHub token. Saved reports remain visible to dashboard visitors.";
   byId("githubTokenInput").value = "";
   byId("formError").textContent = "";
   byId("githubAuthError").textContent = "";
+  renderGithubAuthStatus({ org, loading: Boolean(org) });
   byId("adminAuthError").textContent = "";
   byId("organizationSetup").hidden = false;
-  byId("homeSetupButton").setAttribute("aria-expanded", "true");
+  byId("loadOrgButton").hidden = Boolean(org) || !state.adminSession.authenticated;
+  syncOrganizationSetupButtons();
   byId("organizationSetupHeading").focus();
   loadAdminSession().then((session) => {
-    if (session?.authenticated) loadGithubAuthStatus();
+    if (session?.authenticated && !byId("organizationSetup").hidden) loadGithubAuthStatus();
   });
 }
 
 function closeOrganizationSetup() {
   githubAuthRevision += 1;
   byId("organizationSetup").hidden = true;
-  byId("homeSetupButton").setAttribute("aria-expanded", "false");
+  state.organizationSettingsOrg = null;
+  byId("orgInput").readOnly = false;
+  syncOrganizationSetupButtons();
   for (const id of ["githubTokenInput", "adminLoginPassword", "adminSetupPassword", "adminSetupPasswordConfirm", "adminSetupProof"]) {
     byId(id).value = "";
   }
@@ -2500,7 +2530,7 @@ function renderAdminSession(session) {
   state.adminSession = session;
   const authenticated = Boolean(session.authenticated);
   byId("adminProtectedSettings").hidden = !authenticated;
-  byId("loadOrgButton").hidden = !authenticated;
+  byId("loadOrgButton").hidden = !authenticated || Boolean(state.organizationSettingsOrg);
   byId("adminLogoutButton").hidden = !authenticated;
   byId("adminLoginFields").hidden = authenticated || !session.configured;
   byId("adminSetupFields").hidden = authenticated || session.configured !== false;
@@ -2513,7 +2543,8 @@ function renderAdminSession(session) {
         : "Checking administrator status…";
   byId("homeSetupButton").textContent = authenticated ? "Add organization"
     : session.configured === false ? "Set up administrator"
-      : session.configured ? "Sign in to add" : "Set up organization";
+      : session.configured ? "Admin sign in" : "Set up organization";
+  syncOrganizationSetupButtons();
   applyDeliveryAdminAccess();
   applyTestHealthAuditAccess();
   applyContainerScanAccess();
@@ -2635,10 +2666,14 @@ async function logoutAdministrator() {
 
 function renderGithubAuthStatus(status) {
   const element = byId("githubAuthStatus");
-  element.className = `github-auth-status ${status.configured ? status.valid ? "connected" : "invalid" : "disconnected"}`;
+  const tone = status.loading ? "checking" : status.configured ? status.valid ? "connected" : "invalid" : "disconnected";
+  element.className = `github-auth-status ${tone}`;
   const title = element.querySelector("b");
   const detail = element.querySelector("small");
-  if (status.configured && status.valid) {
+  if (status.loading) {
+    title.textContent = "Checking…";
+    detail.textContent = `Checking the saved token for ${status.org}`;
+  } else if (status.configured && status.valid) {
     title.textContent = status.account?.login ? `Connected as @${status.account.login}` : "Token connected";
     detail.textContent = `Saved for ${status.org}`;
   } else if (status.configured) {
@@ -2655,7 +2690,7 @@ function renderGithubAuthStatus(status) {
 }
 
 let githubAuthRevision = 0;
-const githubAuthOrganization = () => byId("orgInput").value.trim().toLowerCase();
+const githubAuthOrganization = () => state.organizationSettingsOrg || byId("orgInput").value.trim().toLowerCase();
 
 async function loadGithubAuthStatus() {
   const org = githubAuthOrganization();
@@ -2664,11 +2699,7 @@ async function loadGithubAuthStatus() {
     renderGithubAuthStatus({ configured: false });
     return null;
   }
-  const element = byId("githubAuthStatus");
-  element.className = "github-auth-status checking";
-  element.querySelector("b").textContent = "Checking…";
-  element.querySelector("small").textContent = `Checking the saved token for ${org}`;
-  byId("disconnectGithubButton").hidden = true;
+  renderGithubAuthStatus({ org, loading: true });
   try {
     const response = await fetch(`/api/github-auth?org=${encodeURIComponent(org)}`);
     const status = await response.json();
@@ -2685,13 +2716,19 @@ async function loadGithubAuthStatus() {
 }
 
 async function saveGithubAuth({ silent = false } = {}) {
-  const token = byId("githubTokenInput").value.trim();
-  if (!token) throw new Error("Paste a GitHub personal access token first.");
-  const org = githubAuthOrganization();
-  if (!org) throw new Error("Choose the GitHub organization first.");
-  const revision = ++githubAuthRevision;
   const button = byId("saveGithubTokenButton");
+  const disconnectButton = byId("disconnectGithubButton");
+  if (!state.adminSession.authenticated || button.disabled || disconnectButton.disabled) return;
+  const token = byId("githubTokenInput").value.trim();
+  const org = githubAuthOrganization();
+  if (!org || !token) {
+    const message = !org ? "Choose the GitHub organization first." : "Paste a GitHub personal access token first.";
+    byId("githubAuthError").textContent = message;
+    throw new Error(message);
+  }
+  const revision = ++githubAuthRevision;
   button.disabled = true;
+  disconnectButton.disabled = true;
   button.textContent = "Verifying…";
   byId("githubAuthError").textContent = "";
   let status;
@@ -2709,10 +2746,11 @@ async function saveGithubAuth({ silent = false } = {}) {
     }
     await loadOrganizations();
   } catch (error) {
-    byId("githubAuthError").textContent = error.message;
+    if (revision === githubAuthRevision) byId("githubAuthError").textContent = error.message;
     throw error;
   } finally {
     button.disabled = false;
+    disconnectButton.disabled = false;
     button.textContent = "Save & verify";
   }
   if (!silent) toast(`GitHub token saved for ${org}.`);
@@ -2721,10 +2759,13 @@ async function saveGithubAuth({ silent = false } = {}) {
 
 async function disconnectGithubAuth() {
   const org = githubAuthOrganization();
+  const button = byId("disconnectGithubButton");
+  const saveButton = byId("saveGithubTokenButton");
+  if (!state.adminSession.authenticated || button.disabled || saveButton.disabled) return;
   if (!org || !window.confirm(`Disconnect GitHub for ${org}? Its saved reports will remain, but new collection will stop until you add another token.`)) return;
   const revision = ++githubAuthRevision;
-  const button = byId("disconnectGithubButton");
   button.disabled = true;
+  saveButton.disabled = true;
   byId("githubAuthError").textContent = "";
   try {
     const response = await fetch(`/api/github-auth?org=${encodeURIComponent(org)}`, { method: "DELETE" });
@@ -2734,18 +2775,20 @@ async function disconnectGithubAuth() {
     await loadOrganizations();
     toast(`GitHub token removed for ${org}.`);
   } catch (error) {
-    byId("githubAuthError").textContent = error.message;
+    if (revision === githubAuthRevision) byId("githubAuthError").textContent = error.message;
   } finally {
     button.disabled = false;
+    saveButton.disabled = false;
   }
 }
 
 async function loadLive() {
   if (!state.adminSession.authenticated) return;
+  if (state.organizationSettingsOrg) return;
   const org = byId("orgInput").value.trim();
   if (!org) return void (byId("formError").textContent = "Enter a GitHub organization.");
   const button = byId("loadOrgButton");
-  if (button.disabled) return;
+  if (button.disabled || byId("saveGithubTokenButton").disabled) return;
   button.disabled = true;
   button.textContent = "Collecting…";
   byId("formError").textContent = "";
@@ -2766,7 +2809,7 @@ async function loadLive() {
     }
     await loadOrganizations();
     status.textContent = `${result.org} is ready. Open its backlog from Saved organizations.`;
-    if (githubAuthOrganization() === org.toLowerCase()) {
+    if (!state.organizationSettingsOrg && githubAuthOrganization() === org.toLowerCase()) {
       byId("orgInput").value = "";
       loadGithubAuthStatus();
     }
@@ -2778,12 +2821,39 @@ async function loadLive() {
   }
 }
 
+async function removeSavedOrganization(org, menu) {
+  if (!state.adminSession.authenticated) return;
+  const confirmed = window.confirm(`Remove ${org} from Backlog Atlas? Its saved token will be discarded and scheduled collection and notifications will stop. Existing reports and the GitHub organization are kept. You can reconnect it later.`);
+  if (!confirmed) return;
+  menu.open = false;
+  const button = menu.querySelector('[data-organization-action="remove"]');
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/organizations?org=${encodeURIComponent(org)}`, { method: "DELETE" });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not remove the organization.");
+    if (state.organizationSettingsOrg === org) closeOrganizationSetup();
+    await loadOrganizations();
+    byId("homeSetupButton").focus();
+    toast(`${org} removed. Saved reports were kept.`);
+  } catch (error) {
+    menu.querySelector("summary").focus();
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+let organizationListRevision = 0;
+
 async function loadOrganizations() {
+  const revision = ++organizationListRevision;
   const list = byId("homeOrganizations");
   const message = byId("homeOrganizationsMessage");
   try {
     const response = await fetch("/api/organizations");
     const data = await response.json();
+    if (revision !== organizationListRevision) return;
     if (!response.ok) throw new Error(data.error || "Could not load saved organizations.");
     const organizations = data.organizations;
     byId("organizationOptions").innerHTML = organizations
@@ -2801,14 +2871,22 @@ async function loadOrganizations() {
           <strong>${escapeHtml(org)}</strong>
         </span>
         <span class="home-org-link-hint">Open backlog <span aria-hidden="true">→</span></span>
-      </a></li>`).join("");
+      </a><details class="home-org-actions" data-organization-actions="${escapeHtml(org)}" hidden>
+        <summary aria-label="Actions for ${escapeHtml(org)}" title="Organization actions"><span aria-hidden="true">⋮</span></summary>
+        <div class="home-org-action-menu">
+          <button type="button" data-organization-action="credential">Change credential</button>
+          <button type="button" data-organization-action="remove">Remove organization</button>
+        </div>
+      </details></li>`).join("");
       list.querySelectorAll("img[data-org-login]").forEach((avatar) => updateOrganizationAvatar(avatar, avatar.dataset.orgLogin));
       list.dataset.organizations = organizationsKey;
+      syncOrganizationSetupButtons();
     }
     list.hidden = !organizations.length;
     message.hidden = Boolean(organizations.length);
     message.textContent = "No organizations saved yet. An administrator can add the first one.";
   } catch (error) {
+    if (revision !== organizationListRevision) return;
     message.hidden = false;
     message.textContent = error.message;
   }
@@ -3313,8 +3391,18 @@ byId("searchResults").addEventListener("click", (event) => {
 });
 document.addEventListener("pointerdown", (event) => {
   if (!event.target.closest("#globalSearch")) closeSearch();
+  if (!event.target.closest("[data-organization-actions]")) closeOrganizationMenus();
 });
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    const menu = one("[data-organization-actions][open]");
+    if (menu) {
+      event.preventDefault();
+      closeOrganizationMenus();
+      menu.querySelector("summary").focus();
+      return;
+    }
+  }
   const input = byId("searchInput");
   const panel = byId("searchResults");
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -3347,11 +3435,26 @@ document.addEventListener("keydown", (event) => {
 });
 byId("navHome").addEventListener("click", () => openHomePage());
 byId("navNeglect").addEventListener("click", () => openBacklogPage());
-byId("openSettings").addEventListener("click", openOrganizationSetup);
-byId("homeSetupButton").addEventListener("click", openOrganizationSetup);
+byId("openSettings").addEventListener("click", () => openOrganizationSetup());
+byId("homeSetupButton").addEventListener("click", () => openOrganizationSetup());
+byId("homeOrganizations").addEventListener("click", (event) => {
+  if (!state.adminSession.authenticated) return;
+  const menu = event.target.closest("[data-organization-actions]");
+  if (!menu) return;
+  closeOrganizationMenus(menu);
+  const org = menu.dataset.organizationActions;
+  const action = event.target.closest("[data-organization-action]")?.dataset.organizationAction;
+  if (action === "credential") {
+    menu.open = false;
+    openOrganizationSetup({ org });
+  } else if (action === "remove") {
+    removeSavedOrganization(org, menu);
+  }
+});
 byId("settingsForm").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (state.adminSession.authenticated) loadLive();
+  if (state.adminSession.authenticated && state.organizationSettingsOrg) saveGithubAuth().catch(() => {});
+  else if (state.adminSession.authenticated) loadLive();
   else if (state.adminSession.configured === true) loginAdministrator();
   else if (state.adminSession.configured === false) setupAdministrator();
 });
@@ -3370,8 +3473,9 @@ byId("orgInput").addEventListener("input", () => {
 });
 byId("orgInput").addEventListener("change", loadGithubAuthStatus);
 all("[data-close-settings]").forEach((button) => button.addEventListener("click", () => {
+  const menu = all("[data-organization-actions]").find((entry) => !entry.hidden && entry.dataset.organizationActions === state.organizationSettingsOrg);
   closeOrganizationSetup();
-  byId("homeSetupButton").focus();
+  (menu?.querySelector("summary") || byId("homeSetupButton")).focus();
 }));
 byId("navSettings").addEventListener("click", () => openSettingsPage());
 byId("navHealth").addEventListener("click", () => openRepositoryHealthPage());

@@ -242,7 +242,7 @@ Important endpoints:
 
 ## Connect live GitHub data
 
-Start with `docker compose up --build`, create the administrator on Home, and connect each organization there. You can rotate or disconnect a token by entering the same organization login on Home. Tokens are stored in private files on `backlog-data`; disconnecting preserves existing reports and pauses collection for that organization.
+Start with `docker compose up --build`, create the administrator on Home, and connect each organization there. Administrators can choose **⋮ → Change credential** next to a saved organization. **Remove organization** disconnects its token and stops scheduled work and delivery; reports remain available by their existing links, and the organization can be reconnected later. Tokens are stored in private files on `backlog-data`.
 
 The server uses `gh api` internally for read-only GitHub calls. It does not accept a GitHub token from Docker environment variables or a preauthenticated CLI session.
 

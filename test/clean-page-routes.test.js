@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 test("dedicated dashboard pages use clean paths with direct-load server fallback", async () => {
   const [html, script, server] = await Promise.all([
@@ -68,6 +69,54 @@ test("initial administrator setup is independent of GitHub, and the browser mana
   assert.match(script, /JSON.stringify\(\{ token, org \}\)/);
   assert.match(script, /\/api\/github-auth\?org=\$\{encodeURIComponent\(org\)\}/);
   assert.doesNotMatch(compose, /\b(?:GH_TOKEN|GH_TOKEN_FILE|GITHUB_TOKEN):/);
+});
+
+test("saved organization settings are admin-only and lock the credential target without starting a scan", async () => {
+  const script = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const createElement = (properties = {}) => ({
+    hidden: false, value: "", ...properties, attributes: {},
+    setAttribute(key, value) { this.attributes[key] = value; },
+    focus() {}
+  });
+  const buttons = ["alpha", "beta"].map((org) => createElement({ dataset: { organizationActions: org }, open: true }));
+  const elements = new Map([["organizationSetup", createElement({ hidden: true })]]);
+  const byId = (id) => {
+    if (!elements.has(id)) elements.set(id, createElement());
+    return elements.get(id);
+  };
+  const state = { adminSession: { authenticated: false }, organizationSettingsOrg: null };
+  const context = {
+    state, byId, all: () => buttons, githubAuthRevision: 0,
+    loadAdminSession: async () => state.adminSession, loadGithubAuthStatus() {}, renderGithubAuthStatus() {},
+    applyDeliveryAdminAccess() {}, applyTestHealthAuditAccess() {}, applyContainerScanAccess() {}
+  };
+  const functions = script.slice(script.indexOf("function syncOrganizationSetupButtons()"), script.indexOf("function deliverySettingsLocked()"));
+  runInNewContext(functions, context);
+
+  context.renderAdminSession({ configured: true, authenticated: false });
+  assert.ok(buttons.every((button) => button.hidden));
+  assert.ok(buttons.every((button) => !button.open));
+  context.openOrganizationSetup({ org: "beta" });
+  assert.equal(byId("organizationSetup").hidden, true);
+
+  context.renderAdminSession({ configured: true, authenticated: true, username: "admin" });
+  assert.ok(buttons.every((button) => !button.hidden));
+  context.openOrganizationSetup({ org: "beta" });
+  assert.equal(byId("orgInput").value, "beta");
+  assert.equal(byId("orgInput").readOnly, true);
+  assert.equal(byId("loadOrgButton").hidden, true);
+  assert.equal(byId("homeSetupButton").attributes["aria-expanded"], "false");
+
+  context.closeOrganizationSetup();
+  context.openOrganizationSetup();
+  assert.equal(byId("orgInput").value, "");
+  assert.equal(byId("orgInput").readOnly, false);
+  assert.equal(byId("loadOrgButton").hidden, false);
+  assert.match(script, /state\.adminSession\.authenticated && state\.organizationSettingsOrg\) saveGithubAuth\(\)/);
+  assert.match(script, /<details class="home-org-actions"/);
+  assert.match(script, /data-organization-action="credential">Change credential/);
+  assert.match(script, /data-organization-action="remove">Remove organization/);
+  assert.match(script, /window\.confirm\(`Remove \$\{org\} from Backlog Atlas\?/);
 });
 
 test("the current organization is displayed as a noninteractive header label", async () => {
