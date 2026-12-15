@@ -1,11 +1,8 @@
 import { spawn } from "node:child_process";
-import { resolve } from "node:path";
-import { loadOrganizationRegistry } from "../lib/organization-registry.js";
+import { listConfiguredGithubOrganizations } from "../lib/github-credentials.js";
 
-const defaultOrg = process.env.GITHUB_ORG || "";
 const intervalSeconds = Number(process.env.CI_REFRESH_SECONDS || 300);
 const dataDirectory = process.env.DATA_DIR || "data";
-const organizationRegistryPath = resolve(dataDirectory, "backlog-organizations.json");
 const concurrency = process.env.GH_CONCURRENCY || "6";
 
 if (!Number.isInteger(intervalSeconds) || intervalSeconds < 60 || intervalSeconds > 86_400) {
@@ -37,12 +34,12 @@ function collect(org) {
 
 async function loop() {
   try {
-    for (const org of await loadOrganizationRegistry(organizationRegistryPath, [defaultOrg])) {
+    for (const org of await listConfiguredGithubOrganizations(dataDirectory)) {
       if (stopped) break;
       await collect(org);
     }
   } catch (error) {
-    console.error(`[ci-collector] could not read saved organizations: ${error.message}`);
+    console.error(`[ci-collector] could not read connected organizations: ${error.message}`);
   }
   if (stopped) return;
   console.log(`[ci-collector] next scan in ${intervalSeconds} seconds`);

@@ -17,7 +17,7 @@ async function atomicWrite(path, content) {
 
 export async function runTestHealthAudit({ org, dataDirectory = "data", concurrency = 4, onProgress = () => {} }) {
   const outputDirectory = resolve(dataDirectory);
-  await verifyGhAuth();
+  await verifyGhAuth(org);
   onProgress({ stage: "repositories", current: 0, total: 0 });
   const repositories = await listRepositories(org);
   onProgress({ stage: "test-health", current: 0, total: repositories.length });

@@ -8,6 +8,7 @@ import {
   updateTestHealthAuditProgress
 } from "../lib/repository-audit-schedule.js";
 import { closeMariaDbPool } from "../lib/mariadb.js";
+import { listConfiguredGithubOrganizations } from "../lib/github-credentials.js";
 import { runTestHealthAudit } from "./collect-test-health.js";
 
 const pollSeconds = Number(process.env.TEST_HEALTH_AUDIT_POLL_SECONDS || 30);
@@ -60,7 +61,7 @@ async function loop() {
   await recoverStaleTestHealthAudits();
   while (!stopped) {
     try {
-      const due = await queueDueTestHealthAudits();
+      const due = await queueDueTestHealthAudits(new Date(), new Set(await listConfiguredGithubOrganizations(dataDirectory)));
       for (const request of due) console.log(`[test-health-audit] queued ${request.org} for ${request.scheduledFor}`);
       const request = await claimNextTestHealthAudit(workerId);
       if (request) await runRequest(request);

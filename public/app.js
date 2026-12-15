@@ -2488,6 +2488,7 @@ function openOrganizationSetup() {
 }
 
 function closeOrganizationSetup() {
+  githubAuthRevision += 1;
   byId("organizationSetup").hidden = true;
   byId("homeSetupButton").setAttribute("aria-expanded", "false");
   for (const id of ["githubTokenInput", "adminLoginPassword", "adminSetupPassword", "adminSetupPasswordConfirm", "adminSetupProof"]) {
@@ -2503,11 +2504,6 @@ function renderAdminSession(session) {
   byId("adminLogoutButton").hidden = !authenticated;
   byId("adminLoginFields").hidden = authenticated || !session.configured;
   byId("adminSetupFields").hidden = authenticated || session.configured !== false;
-  const useGithubToken = session.setupMethod === "github-token";
-  byId("adminSetupProofLabel").textContent = useGithubToken ? "Current GitHub token" : "Setup key";
-  byId("adminSetupInstructions").textContent = useGithubToken
-    ? "Confirm the GitHub token already configured on the server."
-    : "Copy the administrator setup key from the app logs shown by Docker Compose.";
   byId("adminAccessHeading").textContent = authenticated
     ? `Signed in as ${session.username}`
     : session.configured === false
@@ -2606,7 +2602,7 @@ async function setupAdministrator() {
         username: byId("adminSetupUsername").value,
         password: byId("adminSetupPassword").value,
         confirmPassword: byId("adminSetupPasswordConfirm").value,
-        [state.adminSession.setupMethod === "github-token" ? "githubToken" : "setupKey"]: byId("adminSetupProof").value
+        setupKey: byId("adminSetupProof").value
       })
     });
     const session = await response.json();
@@ -2644,30 +2640,46 @@ function renderGithubAuthStatus(status) {
   const detail = element.querySelector("small");
   if (status.configured && status.valid) {
     title.textContent = status.account?.login ? `Connected as @${status.account.login}` : "Token connected";
-    detail.textContent = status.source === "dashboard" ? "Saved privately by this dashboard" : "Provided by the container environment";
+    detail.textContent = `Saved for ${status.org}`;
   } else if (status.configured) {
     title.textContent = "Token needs attention";
     detail.textContent = status.error || "GitHub could not validate this credential";
-  } else {
+  } else if (status.org) {
     title.textContent = "Not connected";
-    detail.textContent = "Add a read-only token to enable collection";
+    detail.textContent = `Add a read-only token for ${status.org}`;
+  } else {
+    title.textContent = "Choose an organization";
+    detail.textContent = "Each organization has its own token";
   }
-  byId("disconnectGithubButton").hidden = !status.removable;
+  byId("disconnectGithubButton").hidden = !status.configured;
 }
 
+let githubAuthRevision = 0;
+const githubAuthOrganization = () => byId("orgInput").value.trim().toLowerCase();
+
 async function loadGithubAuthStatus() {
+  const org = githubAuthOrganization();
+  const revision = ++githubAuthRevision;
+  if (!state.adminSession.authenticated || !/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/.test(org)) {
+    renderGithubAuthStatus({ configured: false });
+    return null;
+  }
   const element = byId("githubAuthStatus");
   element.className = "github-auth-status checking";
   element.querySelector("b").textContent = "Checking…";
-  element.querySelector("small").textContent = "Verifying the server-side credential";
+  element.querySelector("small").textContent = `Checking the saved token for ${org}`;
+  byId("disconnectGithubButton").hidden = true;
   try {
-    const response = await fetch("/api/github-auth");
+    const response = await fetch(`/api/github-auth?org=${encodeURIComponent(org)}`);
     const status = await response.json();
     if (!response.ok) throw new Error(status.error || "Could not read GitHub authentication status.");
-    renderGithubAuthStatus(status);
+    if (revision === githubAuthRevision) renderGithubAuthStatus(status);
     return status;
   } catch (error) {
-    renderGithubAuthStatus({ configured: true, valid: false, removable: false, error: error.message });
+    if (revision === githubAuthRevision) {
+      renderGithubAuthStatus({ org, configured: false });
+      byId("githubAuthError").textContent = error.message;
+    }
     return null;
   }
 }
@@ -2675,7 +2687,9 @@ async function loadGithubAuthStatus() {
 async function saveGithubAuth({ silent = false } = {}) {
   const token = byId("githubTokenInput").value.trim();
   if (!token) throw new Error("Paste a GitHub personal access token first.");
-  const org = byId("orgInput").value.trim();
+  const org = githubAuthOrganization();
+  if (!org) throw new Error("Choose the GitHub organization first.");
+  const revision = ++githubAuthRevision;
   const button = byId("saveGithubTokenButton");
   button.disabled = true;
   button.textContent = "Verifying…";
@@ -2689,8 +2703,11 @@ async function saveGithubAuth({ silent = false } = {}) {
     });
     status = await response.json();
     if (!response.ok) throw new Error(status.error || "GitHub could not verify that token.");
-    byId("githubTokenInput").value = "";
-    renderGithubAuthStatus(status);
+    if (revision === githubAuthRevision) {
+      byId("githubTokenInput").value = "";
+      renderGithubAuthStatus(status);
+    }
+    await loadOrganizations();
   } catch (error) {
     byId("githubAuthError").textContent = error.message;
     throw error;
@@ -2698,21 +2715,24 @@ async function saveGithubAuth({ silent = false } = {}) {
     button.disabled = false;
     button.textContent = "Save & verify";
   }
-  if (!silent) toast(status.account?.login ? `GitHub connected as @${status.account.login}` : "GitHub token verified.");
+  if (!silent) toast(`GitHub token saved for ${org}.`);
   return status;
 }
 
 async function disconnectGithubAuth() {
-  if (!window.confirm("Remove the GitHub token saved by this dashboard? Scheduled collection will need another configured token.")) return;
+  const org = githubAuthOrganization();
+  if (!org || !window.confirm(`Disconnect GitHub for ${org}? Its saved reports will remain, but new collection will stop until you add another token.`)) return;
+  const revision = ++githubAuthRevision;
   const button = byId("disconnectGithubButton");
   button.disabled = true;
   byId("githubAuthError").textContent = "";
   try {
-    const response = await fetch("/api/github-auth", { method: "DELETE" });
+    const response = await fetch(`/api/github-auth?org=${encodeURIComponent(org)}`, { method: "DELETE" });
     const status = await response.json();
     if (!response.ok) throw new Error(status.error || "Could not remove the GitHub token.");
-    renderGithubAuthStatus(status);
-    toast("Dashboard GitHub token removed.");
+    if (revision === githubAuthRevision) renderGithubAuthStatus(status);
+    await loadOrganizations();
+    toast(`GitHub token removed for ${org}.`);
   } catch (error) {
     byId("githubAuthError").textContent = error.message;
   } finally {
@@ -2746,7 +2766,10 @@ async function loadLive() {
     }
     await loadOrganizations();
     status.textContent = `${result.org} is ready. Open its backlog from Saved organizations.`;
-    byId("orgInput").value = "";
+    if (githubAuthOrganization() === org.toLowerCase()) {
+      byId("orgInput").value = "";
+      loadGithubAuthStatus();
+    }
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -3339,6 +3362,13 @@ byId("saveGithubTokenButton").addEventListener("click", () => {
   saveGithubAuth().catch(() => {});
 });
 byId("disconnectGithubButton").addEventListener("click", disconnectGithubAuth);
+byId("orgInput").addEventListener("input", () => {
+  githubAuthRevision += 1;
+  byId("githubTokenInput").value = "";
+  byId("githubAuthError").textContent = "";
+  renderGithubAuthStatus({ configured: false });
+});
+byId("orgInput").addEventListener("change", loadGithubAuthStatus);
 all("[data-close-settings]").forEach((button) => button.addEventListener("click", () => {
   closeOrganizationSetup();
   byId("homeSetupButton").focus();

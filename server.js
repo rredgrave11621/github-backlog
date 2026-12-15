@@ -7,8 +7,11 @@ import { activePolicy, collectBacklog } from "./lib/github-backlog.js";
 import { readCookie, readJsonBody, sendJson as json, withRequestErrorBoundary } from "./lib/http-request.js";
 import { ghJson } from "./lib/gh-client.js";
 import {
+  listConfiguredGithubOrganizations,
+  migrateLegacyGithubToken,
+  normalizeGithubToken,
+  readStoredGithubToken,
   removeStoredGithubToken,
-  resolveGithubToken,
   saveStoredGithubToken,
   storedGithubCredentialStatus
 } from "./lib/github-credentials.js";
@@ -36,7 +39,7 @@ import {
   validateContainerScanSchedule
 } from "./lib/container-security-store.js";
 import { loadLatestCiInventory } from "./lib/ci-inventory-store.js";
-import { loadOrganizationRegistry, normalizeOrganization } from "./lib/organization-registry.js";
+import { loadOrganizationRegistry, mergeOrganizations, normalizeOrganization } from "./lib/organization-registry.js";
 import { defaultDeliverySchedule, validateDeliverySchedule } from "./lib/delivery-schedule.js";
 import { checkMariaDb, closeMariaDbPool, mariaDbConfigured, mariaDbRequired } from "./lib/mariadb.js";
 import {
@@ -224,7 +227,20 @@ async function githubAccount(token) {
 function githubAuthError(error) {
   const message = error instanceof Error ? error.message : "GitHub authentication failed.";
   if (/401|bad credentials|authentication/i.test(message)) return "GitHub rejected that token. Check that it is active and paste it again.";
-  return "GitHub could not verify that token. Check the token and network connection, then try again.";
+  return "GitHub could not verify access to this organization. Check the organization name, token permissions, and SSO authorization.";
+}
+
+async function verifyOrganizationGithubToken(org, token) {
+  const [account, repositories] = await Promise.all([
+    githubAccount(token),
+    ghJson(["api", "-X", "GET", `orgs/${org}/repos`, "-f", "type=all", "-f", "per_page=1"], { token, timeout: 20_000 })
+  ]);
+  if (!Array.isArray(repositories)) throw new Error("GitHub did not return an organization repository list.");
+  return account;
+}
+
+function githubDisconnectedError(org) {
+  return { error: `No GitHub token is connected for ${org}. Connect it from Home as an administrator.` };
 }
 
 async function deliverAcknowledgementConfirmation(item, acknowledgement) {
@@ -337,8 +353,7 @@ async function handleRequest(request, response) {
       if (request.method === "GET") {
         const session = await getAdminSession(adminSessionToken(request));
         if (!session) return json(response, 503, { error: "MariaDB is required for administrator access." });
-        const setupMethod = !session.configured && (await resolveGithubToken() ? "github-token" : "setup-key");
-        return json(response, 200, { ...session, setupMethod: setupMethod || null, deliverySettingsAdminRequired });
+        return json(response, 200, { ...session, deliverySettingsAdminRequired });
       }
       if (request.method === "POST") {
         if (!adminAttemptAllowed(request)) return json(response, 429, { error: "Too many administrator login attempts. Try again in 15 minutes." });
@@ -370,14 +385,10 @@ async function handleRequest(request, response) {
       if (!status) return json(response, 503, { error: "MariaDB is required to set up an administrator." });
       if (status.configured) return json(response, 409, { error: "Administrator setup is already complete." });
       const body = await readJsonBody(request, 4096);
-      const configuredGithubToken = await resolveGithubToken();
-      const expected = configuredGithubToken || await readAdminSetupKey(dataDirectory);
-      const candidate = configuredGithubToken ? body.githubToken : body.setupKey;
-      if (!expected || !secretMatches(candidate, expected)) {
+      const expected = await readAdminSetupKey(dataDirectory);
+      if (!expected || !secretMatches(body.setupKey, expected)) {
         recordAdminFailure(request);
-        return json(response, 403, { error: configuredGithubToken
-          ? "The current GitHub token is required to create the first administrator."
-          : "Enter the administrator setup key from the Docker app logs." });
+        return json(response, 403, { error: "Enter the administrator setup key from the Docker app logs." });
       }
       if (body.password !== body.confirmPassword) {
         recordAdminFailure(request);
@@ -398,75 +409,47 @@ async function handleRequest(request, response) {
     if (!["GET", "PUT", "DELETE"].includes(request.method)) return json(response, 405, { error: "Method not allowed." });
     if (!await requireAdmin(request, response)) return;
 
-    if (request.method === "GET") {
-      try {
-        const stored = await storedGithubCredentialStatus();
-        const token = await resolveGithubToken();
-        if (!token) return json(response, 200, { configured: false, valid: false, source: null, account: null, updatedAt: null });
-        try {
-          const account = await githubAccount(token);
-          return json(response, 200, {
-            configured: true,
-            valid: true,
-            source: stored.configured ? "dashboard" : "environment",
-            removable: stored.configured,
-            account,
-            updatedAt: stored.updatedAt
-          });
-        } catch (error) {
-          return json(response, 200, {
-            configured: true,
-            valid: false,
-            source: stored.configured ? "dashboard" : "environment",
-            removable: stored.configured,
-            account: null,
-            updatedAt: stored.updatedAt,
-            error: githubAuthError(error)
-          });
-        }
-      } catch (error) {
-        return json(response, 500, { error: "Unable to read GitHub authentication status." });
-      }
+    let org, token;
+    try {
+      const body = request.method === "PUT" ? await readJsonBody(request, 2048) : null;
+      org = normalizeOrganization(body ? body.org : url.searchParams.get("org"));
+      if (body) token = normalizeGithubToken(body.token);
+    } catch (error) {
+      return json(response, 400, { error: error.message });
     }
 
     if (request.method === "PUT") {
+      let account;
       try {
-        const body = await readJsonBody(request, 2048);
-        const token = String(body.token || "").trim();
-        const account = await githubAccount(token);
-        if (body.org) {
-          const organization = normalizeOrganization(body.org);
-          await ghJson(["api", `orgs/${organization}`], { token, timeout: 20_000 });
-        }
-        const saved = await saveStoredGithubToken(token);
-        return json(response, 200, {
-          configured: true,
-          valid: true,
-          source: "dashboard",
-          removable: true,
-          account,
-          updatedAt: saved.updatedAt
-        });
+        account = await verifyOrganizationGithubToken(org, token);
       } catch (error) {
         return json(response, 400, { error: githubAuthError(error) });
       }
+      try {
+        const saved = await saveStoredGithubToken(org, token, dataDirectory);
+        return json(response, 200, { org, ...saved, valid: true, account });
+      } catch {
+        return json(response, 500, { error: "Unable to save this organization's GitHub token." });
+      }
     }
 
-    if (request.method === "DELETE") {
-      try {
-        await removeStoredGithubToken();
-        const environmentConfigured = Boolean(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
-        return json(response, 200, {
-          configured: environmentConfigured,
-          valid: environmentConfigured,
-          source: environmentConfigured ? "environment" : null,
-          removable: false,
-          account: null,
-          updatedAt: null
-        });
-      } catch (error) {
-        return json(response, 500, { error: "Unable to remove the dashboard GitHub token." });
+    try {
+      if (request.method === "DELETE") {
+        await removeStoredGithubToken(org, dataDirectory);
+        return json(response, 200, { org, configured: false, valid: false, updatedAt: null });
       }
+      const stored = await storedGithubCredentialStatus(org, dataDirectory);
+      if (!stored.configured) return json(response, 200, { org, ...stored, valid: false });
+      const savedToken = await readStoredGithubToken(org, dataDirectory);
+      if (!savedToken) return json(response, 200, { org, configured: false, valid: false, updatedAt: null });
+      try {
+        const account = await githubAccount(savedToken);
+        return json(response, 200, { org, ...stored, valid: true, account });
+      } catch (error) {
+        return json(response, 200, { org, ...stored, valid: false, error: githubAuthError(error) });
+      }
+    } catch {
+      return json(response, 500, { error: "Unable to access this organization's GitHub token." });
     }
   }
 
@@ -631,6 +614,7 @@ async function handleRequest(request, response) {
     if (request.method === "POST") {
       if (!await requireAdmin(request, response)) return;
       try {
+        if (!(await storedGithubCredentialStatus(org, dataDirectory)).configured) return json(response, 409, githubDisconnectedError(org));
         const queued = await queueTestHealthAudit(org, { source: "manual" });
         return json(response, queued.queued ? 202 : 200, { org, ...queued });
       } catch (error) {
@@ -697,6 +681,7 @@ async function handleRequest(request, response) {
     if (request.method === "POST") {
       if (!await requireAdmin(request, response)) return;
       try {
+        if (!(await storedGithubCredentialStatus(org, dataDirectory)).configured) return json(response, 409, githubDisconnectedError(org));
         const body = request.headers["content-type"]?.includes("application/json") ? await readJsonBody(request) : {};
         const queued = await queueContainerScan(org, { source: "manual", packageName: body.packageName });
         return json(response, queued.queued ? 202 : 200, { org, ...queued });
@@ -735,8 +720,7 @@ async function handleRequest(request, response) {
   if (url.pathname === "/api/organizations") {
     if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
     try {
-      const fallback = process.env.GITHUB_ORG ? [process.env.GITHUB_ORG] : [];
-      const fileOrganizations = await loadOrganizationRegistry(organizationRegistryPath, fallback);
+      const fileOrganizations = await loadOrganizationRegistry(organizationRegistryPath, await listConfiguredGithubOrganizations(dataDirectory));
       let databaseOrganizations = [];
       try {
         databaseOrganizations = await listOrganizationsFromMariaDb();
@@ -1011,11 +995,12 @@ async function handleRequest(request, response) {
         readJsonFile(refreshStatusPath),
         readJsonFile(refreshRequestPath)
       ]);
-      const organization = normalizeOrganization(body.org || process.env.GITHUB_ORG || status?.org || "");
-      const fallback = process.env.GITHUB_ORG ? [process.env.GITHUB_ORG] : [];
-      const organizations = await loadOrganizationRegistry(organizationRegistryPath, fallback);
+      const organization = normalizeOrganization(body.org);
+      const connected = await listConfiguredGithubOrganizations(dataDirectory);
+      const organizations = await loadOrganizationRegistry(organizationRegistryPath, connected);
       const existingOrganization = organizations.some((entry) => entry.toLowerCase() === organization.toLowerCase());
       if (!existingOrganization && !await requireAdmin(request, response)) return;
+      if (!connected.includes(organization)) return json(response, 409, githubDisconnectedError(organization));
       const baselineCompletedAt = status?.lastCompletedAt || null;
 
       if (status?.state === "running" && status.org === organization) {
@@ -1121,13 +1106,23 @@ const server = createServer(withRequestErrorBoundary(handleRequest, (error) => {
 }));
 
 try {
-  if (mariaDbConfigured() && !(await getAdminSession(""))?.configured && !await resolveGithubToken()) {
-    const key = await ensureAdminSetupKey(dataDirectory);
-    console.log(`[setup] Administrator setup key: ${key}`);
-    console.log("[setup] Open Home → Set up administrator. This key stops working after the first administrator is created.");
+  if (mariaDbConfigured()) {
+    if (!(await getAdminSession(""))?.configured) {
+      const key = await ensureAdminSetupKey(dataDirectory);
+      console.log(`[setup] Administrator setup key: ${key}`);
+      console.log("[setup] Open Home → Set up administrator. This key stops working after the first administrator is created.");
+    } else {
+      const organizations = mergeOrganizations([
+        ...await loadOrganizationRegistry(organizationRegistryPath),
+        ...await listOrganizationsFromMariaDb(),
+        ...await listConfiguredGithubOrganizations(dataDirectory)
+      ]);
+      const migrated = await migrateLegacyGithubToken({ organizations, verify: verifyOrganizationGithubToken, directory: dataDirectory });
+      if (migrated) console.log(`[setup] Migrated the legacy dashboard credential to ${migrated}.`);
+    }
   }
 } catch (error) {
-  console.error(`[setup] Could not prepare the first administrator: ${error.message}`);
+  console.error("[setup] Could not complete startup setup. Check database connectivity or connect the organization token through Home.");
 }
 server.listen(port, () => {
   console.log(`Backlog Atlas is running at http://localhost:${port}`);

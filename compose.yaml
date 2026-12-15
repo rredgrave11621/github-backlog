@@ -84,9 +84,6 @@ services:
       <<: *mariadb-environment
       NODE_ENV: production
       PORT: "4173"
-      GITHUB_ORG: "${GITHUB_ORG:-}"
-      GH_TOKEN: "${GH_TOKEN:-}"
-      GH_TOKEN_FILE: /app/data/github-token
       DATA_DIR: /app/data
       POLICY_FILE: /app/config/backlog-policy.json
       BACKLOG_DASHBOARD_URL: "${BACKLOG_DASHBOARD_URL:-http://localhost:4173}"
@@ -110,9 +107,6 @@ services:
       - tools
     environment:
       <<: *mariadb-environment
-      GH_TOKEN: "${GH_TOKEN:-}"
-      GH_TOKEN_FILE: /app/data/github-token
-      GITHUB_ORG: "${GITHUB_ORG:-}"
       STALE_DAYS: "${STALE_DAYS:-7}"
       GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
       POLICY_FILE: /app/config/backlog-policy.json
@@ -135,9 +129,6 @@ services:
     healthcheck:
       disable: true
     environment:
-      GH_TOKEN: "${GH_TOKEN:-}"
-      GH_TOKEN_FILE: /app/data/github-token
-      GITHUB_ORG: "${GITHUB_ORG:-}"
       GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
       CI_REFRESH_SECONDS: "${CI_REFRESH_SECONDS:-300}"
       DATA_DIR: /app/data
@@ -158,9 +149,6 @@ services:
       disable: true
     environment:
       <<: *mariadb-environment
-      GH_TOKEN: "${GH_TOKEN:-}"
-      GH_TOKEN_FILE: /app/data/github-token
-      GITHUB_ORG: "${GITHUB_ORG:-}"
       GH_CONCURRENCY: "${GH_CONCURRENCY:-4}"
       TEST_HEALTH_CONCURRENCY: "${TEST_HEALTH_CONCURRENCY:-4}"
       TEST_HEALTH_AUDIT_POLL_SECONDS: "${TEST_HEALTH_AUDIT_POLL_SECONDS:-30}"
@@ -189,15 +177,11 @@ services:
       disable: true
     environment:
       <<: *mariadb-environment
-      GH_TOKEN: "${GH_TOKEN:-}"
-      GH_TOKEN_FILE: /app/data/github-token
-      GITHUB_ORG: "${GITHUB_ORG:-}"
       DATA_DIR: /app/data
       TRIVY_CACHE_DIR: /app/.cache/trivy
       CONTAINER_SCAN_POLL_SECONDS: "${CONTAINER_SCAN_POLL_SECONDS:-30}"
       CONTAINER_SCAN_PLATFORM: "${CONTAINER_SCAN_PLATFORM:-linux/amd64}"
       CONTAINER_SCAN_DISCOVERY_CONCURRENCY: "${CONTAINER_SCAN_DISCOVERY_CONCURRENCY:-4}"
-      CONTAINER_SCAN_ON_START: "${CONTAINER_SCAN_ON_START:-true}"
       CONTAINER_SCAN_PRUNE_ARTIFACTS: "${CONTAINER_SCAN_PRUNE_ARTIFACTS:-false}"
     volumes:
       - backlog-data:/app/data
@@ -219,9 +203,6 @@ services:
       disable: true
     environment:
       <<: *mariadb-environment
-      GH_TOKEN: "${GH_TOKEN:-}"
-      GH_TOKEN_FILE: /app/data/github-token
-      GITHUB_ORG: "${GITHUB_ORG:-}"
       STALE_DAYS: "${STALE_DAYS:-7}"
       GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
       BACKLOG_REFRESH_SECONDS: "${BACKLOG_REFRESH_SECONDS:-900}"
@@ -249,7 +230,6 @@ services:
       disable: true
     environment:
       <<: *mariadb-environment
-      GITHUB_ORG: "${GITHUB_ORG:-}"
       GOOGLE_CHAT_WEBHOOK_FILE: /app/data/google-chat-webhook
       GMAIL_CONFIG_FILE: /app/data/gmail.json
       NOTIFICATION_POLL_SECONDS: "${NOTIFICATION_POLL_SECONDS:-30}"

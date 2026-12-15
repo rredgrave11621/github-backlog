@@ -55,6 +55,21 @@ test("scoring rules stay visible with no methodology modal or stale AI copy", as
   }
 });
 
+test("initial administrator setup is independent of GitHub, and the browser manages credentials per organization", async () => {
+  const [html, script, compose] = await Promise.all([
+    readFile(new URL("../public/index.html", import.meta.url), "utf8"),
+    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+    readFile(new URL("../compose.yaml", import.meta.url), "utf8")
+  ]);
+  assert.match(html, /Organization token/);
+  assert.match(html, /id="adminProtectedSettings" hidden/);
+  assert.match(script, /setupKey: byId\("adminSetupProof"\)\.value/);
+  assert.doesNotMatch(script, /setupMethod.*github-token/);
+  assert.match(script, /JSON.stringify\(\{ token, org \}\)/);
+  assert.match(script, /\/api\/github-auth\?org=\$\{encodeURIComponent\(org\)\}/);
+  assert.doesNotMatch(compose, /\b(?:GH_TOKEN|GH_TOKEN_FILE|GITHUB_TOKEN):/);
+});
+
 test("the current organization is displayed as a noninteractive header label", async () => {
   const [html, script] = await Promise.all([
     readFile(new URL("../public/index.html", import.meta.url), "utf8"),

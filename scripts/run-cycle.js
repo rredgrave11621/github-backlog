@@ -60,7 +60,7 @@ async function main() {
     throw new Error("Concurrency must be an integer between 1 and 12.");
   }
 
-  await verifyGhAuth();
+  await verifyGhAuth(options.org);
   const backlog = await collectBacklog({
     org: options.org,
     repositories: options.repositories,

@@ -93,7 +93,7 @@
           <section class="home-card organization-setup" id="organizationSetup" aria-labelledby="organizationSetupHeading" hidden>
             <form id="settingsForm">
               <div class="home-card-heading"><h2 id="organizationSetupHeading" tabindex="-1">Connect a GitHub organization</h2></div>
-              <p>Administrator access is required to connect organizations or change the collector credential. Reports remain visible to everyone.</p>
+              <p>Create the administrator first, then connect each organization with its own GitHub token. Saved reports remain visible to dashboard visitors.</p>
               <section class="admin-access-card" aria-labelledby="adminAccessHeading">
                 <div class="admin-access-head"><div><span>ADMIN ACCESS</span><strong id="adminAccessHeading">Checking administrator status…</strong></div><button type="button" class="secondary" id="adminLogoutButton" hidden>Sign out</button></div>
                 <div class="admin-login-fields" id="adminLoginFields" hidden>
@@ -106,7 +106,7 @@
                   <label><span>Admin username</span><input id="adminSetupUsername" autocomplete="username" placeholder="e.g. ops-admin"></label>
                   <label><span>Admin password</span><input id="adminSetupPassword" type="password" autocomplete="new-password" placeholder="12+ characters + a number"></label>
                   <label><span>Confirm password</span><input id="adminSetupPasswordConfirm" type="password" autocomplete="new-password" placeholder="Repeat password"></label>
-                  <label><span id="adminSetupProofLabel">Setup key</span><input class="secret-input" id="adminSetupProof" type="password" autocomplete="off" placeholder="********************"></label>
+                  <label><span>Setup key</span><input class="secret-input" id="adminSetupProof" type="password" autocomplete="off" placeholder="********************"></label>
                   <button type="button" class="primary" id="adminSetupButton">Create administrator</button>
                 </div>
                 <p class="form-error" id="adminAuthError"></p>
@@ -115,14 +115,14 @@
                 <label><span>Organization</span><input id="orgInput" list="organizationOptions" placeholder="e.g. your-org" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="39"><datalist id="organizationOptions"></datalist><small id="savedOrgHint">Enter the GitHub organization login, not the full URL.</small></label>
                 <section class="github-auth-card" aria-labelledby="githubAuthHeading">
                   <div class="github-auth-heading">
-                    <div><span>GITHUB AUTHENTICATION</span><strong id="githubAuthHeading">Collector access</strong></div>
-                    <div class="github-auth-status checking" id="githubAuthStatus"><i></i><span><b>Checking…</b><small>Reading server-side credential status</small></span></div>
+                    <div><span>GITHUB AUTHENTICATION</span><strong id="githubAuthHeading">Organization token</strong></div>
+                    <div class="github-auth-status disconnected" id="githubAuthStatus"><i></i><span><b>Choose an organization</b><small>Each organization has its own token</small></span></div>
                   </div>
-                  <label><span>Personal access token</span><input class="secret-input" id="githubTokenInput" type="password" placeholder="********************" autocomplete="new-password" autocapitalize="none" spellcheck="false"><small>Your input is masked. The token is verified before saving and is never returned to this browser.</small></label>
+                  <label><span>GitHub personal access token</span><input class="secret-input" id="githubTokenInput" type="password" placeholder="********************" autocomplete="new-password" autocapitalize="none" spellcheck="false"><small>Paste a token for the organization above. It’s verified before saving and never shown again. Leave blank to keep the saved token.</small></label>
                   <div class="github-auth-actions"><button type="button" class="secondary" id="disconnectGithubButton" hidden>Disconnect</button><button type="button" class="secondary auth-save" id="saveGithubTokenButton">Save &amp; verify</button></div>
                   <p class="form-error" id="githubAuthError"></p>
                 </section>
-                <div class="connection-note"><b>✓</b><span>The saved token is available to both scheduled refresh workers through the private Docker data volume. Use a fine-grained token with read-only repository and organization-member access.</span></div>
+                <div class="connection-note"><b>✓</b><span>Collectors use only this organization’s token. Grant read access to the repositories and organization data you want to collect, plus package access if you use image scans.</span></div>
               </div>
               <p class="form-error" id="formError" role="alert"></p>
               <div class="dialog-actions"><button type="button" data-close-settings class="secondary">Close setup</button><button id="loadOrgButton" class="primary" hidden>Add &amp; collect</button></div>

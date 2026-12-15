@@ -22,7 +22,7 @@ async function main() {
   const concurrency = Number(value("--concurrency") || process.env.GH_CONCURRENCY || 6);
   if (!org) throw new Error("Provide --org or set GITHUB_ORG.");
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 12) throw new Error("Concurrency must be between 1 and 12.");
-  await verifyGhAuth();
+  await verifyGhAuth(org);
   const repositories = await listRepositories(org);
   const report = await collectCiInventory({ org, repositories, concurrency });
   await mkdir(dataDirectory, { recursive: true });

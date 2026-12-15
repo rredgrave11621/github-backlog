@@ -14,7 +14,7 @@ docker compose up --build
 
 1. Open <http://localhost:4173>. No `.env` file, host-side Node.js, or manual database setup is needed.
 2. Choose **Set up administrator** and enter the setup key printed in the Compose output.
-3. Enter your organization login and a read-only GitHub token, then choose **Add & collect**. Open the organization from Home after its first collection.
+3. Enter an organization login and its read-only GitHub token on **Home**, then choose **Add & collect**. Repeat for each organization. No GitHub token is required in `.env` or on the command line.
 
 For background mode, existing installations, or a custom port, see the [Docker operations guide](docs/installation.md).
 
@@ -85,7 +85,7 @@ Named volumes survive normal container recreation:
 
 One scheduled or manual backlog refresh flows through the system as follows:
 
-1. `backlog-collector` combines the default `GITHUB_ORG` with organizations registered in the UI.
+1. `backlog-collector` reads the organizations connected by an administrator on Home. Every collector uses only the selected organization's token.
 2. It checks GitHub's current core and Search API budgets. If the configured reserves would be crossed, it waits for reset instead of publishing a partial result.
 3. `lib/github-backlog.js` enumerates repositories, token-visible members, assigned issues, authored PRs, pending review requests, comments, reviews, and timeline evidence through `gh api`.
 4. `lib/repository-ownership.js` adds token-visible direct repository admins and organization team assignments. Missing GitHub permission becomes explicit `unavailable` evidence, not a guessed owner.
@@ -242,22 +242,16 @@ Important endpoints:
 
 ## Connect live GitHub data
 
-1. Authenticate the GitHub CLI:
+Start with `docker compose up --build`, create the administrator on Home, and connect each organization there. You can rotate or disconnect a token by entering the same organization login on Home. Tokens are stored in private files on `backlog-data`; disconnecting preserves existing reports and pauses collection for that organization.
 
-   ```bash
-   gh auth login
-   ```
-
-2. Start the app, click **Connect org**, and enter the organization login.
-
-The server uses `gh api` to read stale open work, comments, reviews, and requested reviewers. No GitHub write operations are performed.
+The server uses `gh api` internally for read-only GitHub calls. It does not accept a GitHub token from Docker environment variables or a preauthenticated CLI session.
 
 ## Generate both reports in one cycle
 
-The primary command regenerates the per-person backlog and repository test-health audit together:
+After connecting the organization in the UI, this optional command regenerates the per-person backlog and repository test-health audit together:
 
 ```bash
-npm run cycle -- --org YOUR_ORG
+docker compose --profile tools run --rm runner npm run cycle -- --org YOUR_ORG
 ```
 
 Each cycle writes:
@@ -288,10 +282,9 @@ The presence-only inventory remains available from `GET /api/ci-inventory/latest
 
 The `ci-collector` Docker service runs one inventory immediately and then repeats five minutes after each completed attempt. Failed attempts leave the last valid report untouched. The browser polls the latest full test-health artifact every five minutes, so a newly generated report cycle appears without a page reload; it does not rerun the API-expensive full audit every five minutes.
 
-Start the dashboard and worker with the token from the authenticated GitHub CLI session:
+After connecting the organization on Home, follow the worker with:
 
 ```bash
-GH_TOKEN="$(gh auth token)" GITHUB_ORG=YOUR_ORG docker compose up -d app ci-collector
 docker compose logs -f ci-collector
 ```
 
@@ -330,18 +323,17 @@ Configure the cadence with `BACKLOG_REFRESH_SECONDS` (minimum 300), and the prot
 
 ## Collect only the backlog snapshot
 
-Authenticate once, then collect the whole organization:
+Connect the organization on Home first. The optional command below uses the token already saved on the shared Docker volume:
 
 ```bash
-gh auth login -h github.com
-npm run collect -- --org YOUR_ORG
+docker compose --profile tools run --rm runner npm run collect -- --org YOUR_ORG
 ```
 
 Or start with one or more repositories:
 
 ```bash
-npm run collect -- --repo YOUR_ORG/itim
-npm run collect -- --repo YOUR_ORG/api --repo YOUR_ORG/console
+docker compose --profile tools run --rm runner npm run collect -- --repo YOUR_ORG/itim
+docker compose --profile tools run --rm runner npm run collect -- --repo YOUR_ORG/api --repo YOUR_ORG/console
 ```
 
 Snapshots are written to `data/*.json` with file mode `0600` and are ignored by Git. They include:
@@ -683,7 +675,7 @@ Confirm `backlog-collector` is running and shares `backlog-data` with `app`. The
 That can be correct. Workflow presence and executed-test evidence are different. A YAML file or test folder is insufficient; the strict audit needs a matching, non-skipped runner step in the latest default-branch Actions execution. Run a full cycle to refresh that evidence:
 
 ```bash
-docker compose --profile tools run --rm runner
+docker compose --profile tools run --rm runner npm run cycle -- --org YOUR_ORG
 ```
 
 ### Test health is older than workflow presence

@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { collectBacklog, verifyGhAuth } from "../lib/github-backlog.js";
+import { githubOrganizationForTargets } from "../lib/github-credentials.js";
 import { closeMariaDbPool, mariaDbConfigured } from "../lib/mariadb.js";
 import { persistBacklogSnapshot } from "../lib/mariadb-report-store.js";
 
@@ -71,7 +72,7 @@ async function main() {
     throw new Error("Repository targets must use owner/repository format.");
   }
 
-  await verifyGhAuth();
+  await verifyGhAuth(githubOrganizationForTargets(options.org, options.repositories));
   const report = await collectBacklog({
     org: options.org,
     repositories: options.repositories,

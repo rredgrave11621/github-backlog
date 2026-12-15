@@ -6,12 +6,12 @@ import { tmpdir } from "node:os";
 import { discoverGhcrTargets, listGhcrPackages, summarizeContainerImages, summarizeGhcrPackages, summarizeTrivyReport } from "../lib/container-security.js";
 import {
   claimNextContainerScan, completeContainerScanRequest, ensureContainerScanSchedule, failContainerScanRequest,
-  listDueContainerInventories, loadContainerScanStatus, persistContainerSecurityReport, saveContainerInventory,
-  queueContainerScan, queueDueContainerScans, recoverInterruptedContainerScans,
+  listDueContainerInventories, persistContainerSecurityReport, saveContainerInventory,
+  queueDueContainerScans, recoverInterruptedContainerScans,
   updateContainerScanProgress, upsertCurrentContainerImage
 } from "../lib/container-security-store.js";
 import { ghJson } from "../lib/gh-client.js";
-import { resolveGithubToken } from "../lib/github-credentials.js";
+import { listConfiguredGithubOrganizations, readStoredGithubToken } from "../lib/github-credentials.js";
 import { closeMariaDbPool } from "../lib/mariadb.js";
 import { artifactGraceMs, pruneContainerArtifacts } from "../lib/container-artifact-retention.js";
 
@@ -21,7 +21,6 @@ const discoveryConcurrency = Number(process.env.CONTAINER_SCAN_DISCOVERY_CONCURR
 const dataDirectory = resolve(process.env.DATA_DIR || "data");
 const cacheDirectory = resolve(process.env.TRIVY_CACHE_DIR || ".cache/trivy");
 const workerId = `${hostname()}:${process.pid}`;
-const scanOnStart = !["0", "false", "no"].includes(String(process.env.CONTAINER_SCAN_ON_START || "true").toLowerCase());
 const pruneArtifacts = /^(?:1|true|yes)$/i.test(process.env.CONTAINER_SCAN_PRUNE_ARTIFACTS || "");
 if (!Number.isInteger(pollSeconds) || pollSeconds < 10 || pollSeconds > 3600) throw new Error("CONTAINER_SCAN_POLL_SECONDS must be between 10 and 3600.");
 if (!/^linux\/[a-z0-9_.-]+$/i.test(platform)) throw new Error("CONTAINER_SCAN_PLATFORM must look like linux/amd64.");
@@ -44,16 +43,18 @@ async function pruneSupersededArtifacts() {
   }
 }
 
-async function refreshContainerInventories() {
+async function refreshContainerInventories(connectedOrganizations) {
   const now = Date.now();
   if (now < nextInventoryCheck) return;
   nextInventoryCheck = now + 5 * 60_000;
-  if (!await resolveGithubToken()) return;
+  if (!connectedOrganizations.size) return;
   for (const org of await listDueContainerInventories(new Date(now - 60 * 60_000))) {
     if (stopped) break;
+    if (!connectedOrganizations.has(org.toLowerCase())) continue;
     try {
       const packages = summarizeGhcrPackages(await listGhcrPackages(org));
       await saveContainerInventory(org, packages);
+      await ensureContainerScanSchedule(org);
       console.log(`[container-security] ${org}: refreshed inventory of ${packages.length} GHCR packages`);
     } catch (error) {
       console.warn(`[container-security] ${org}: GHCR inventory refresh failed; keeping the last successful inventory (${error.message})`);
@@ -152,8 +153,8 @@ async function scanTarget(org, target, trivyEnv, artifactDirectory) {
 }
 
 async function runScan(request) {
-  const token = await resolveGithubToken();
-  if (!token) throw new Error("No saved GitHub token is available. Configure one with read:packages access.");
+  const token = await readStoredGithubToken(request.org);
+  if (!token) throw new Error(`No GitHub token is connected for ${request.org}. Configure one in the dashboard with read:packages access.`);
   const startedAt = new Date().toISOString();
   console.log(`[container-security] discovering GHCR packages for ${request.org}`);
   let discovery;
@@ -236,9 +237,10 @@ async function loop() {
     try {
       await pruneSupersededArtifacts();
       if (stopped) break;
-      await refreshContainerInventories();
+      const connectedOrganizations = new Set(await listConfiguredGithubOrganizations(dataDirectory));
+      await refreshContainerInventories(connectedOrganizations);
       if (stopped) break;
-      const due = await queueDueContainerScans();
+      const due = await queueDueContainerScans(new Date(), connectedOrganizations);
       for (const item of due) console.log(`[container-security] queued ${item.org}/${item.packageName} after ${item.cooldownHours}h cooldown`);
       const request = await claimNextContainerScan(workerId);
       if (!request) await delay();
@@ -257,16 +259,6 @@ async function loop() {
   await closeMariaDbPool();
 }
 
-async function queueInitialScan() {
-  const org = String(process.env.GITHUB_ORG || "").trim();
-  if (!scanOnStart || !org) return;
-  await ensureContainerScanSchedule(org);
-  const status = await loadContainerScanStatus(org);
-  if (status.request) return;
-  const queued = await queueContainerScan(org, { source: "manual" });
-  if (queued.queued) console.log(`[container-security] queued first scan for ${org}`);
-}
-
 function stop(signal) {
   stopped = true;
   if (timer) clearTimeout(timer);
@@ -279,5 +271,4 @@ function stop(signal) {
 process.on("SIGTERM", () => stop("SIGTERM"));
 process.on("SIGINT", () => stop("SIGINT"));
 await recoverInterruptedContainerScans(workerId);
-await queueInitialScan();
 await loop();

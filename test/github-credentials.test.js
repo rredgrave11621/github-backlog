@@ -1,38 +1,83 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, stat } from "node:fs/promises";
+import { mkdtemp, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  githubCredentialPath,
+  githubOrganizationForTargets,
+  listConfiguredGithubOrganizations,
+  migrateLegacyGithubToken,
   normalizeGithubToken,
   readStoredGithubToken,
   removeStoredGithubToken,
-  resolveGithubToken,
   saveStoredGithubToken,
   storedGithubCredentialStatus
 } from "../lib/github-credentials.js";
+import { ghRaw, withGithubOrganization } from "../lib/gh-client.js";
 
 const token = "github_pat_test_12345678901234567890";
 
-test("dashboard GitHub credentials are stored privately and can be removed", async () => {
+test("GitHub credentials are stored privately and can be rotated or removed per organization", async () => {
   const directory = await mkdtemp(join(tmpdir(), "backlog-atlas-auth-"));
-  const path = join(directory, "github-token");
-  await saveStoredGithubToken(token, path);
-  assert.equal(await readStoredGithubToken(path), token);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
-  const status = await storedGithubCredentialStatus(path);
+  const other = "github_pat_other_12345678901234567890";
+  await saveStoredGithubToken("Org-A", token, directory);
+  await saveStoredGithubToken("org-b", other, directory);
+  assert.equal(await readStoredGithubToken("org-a", directory), token);
+  assert.equal(await readStoredGithubToken("org-b", directory), other);
+  assert.equal(await readStoredGithubToken("org-c", directory), null);
+  assert.equal((await stat(githubCredentialPath("org-a", directory))).mode & 0o777, 0o600);
+  const status = await storedGithubCredentialStatus("org-a", directory);
   assert.equal(status.configured, true);
-  assert.equal(status.token, token);
+  assert.equal("token" in status, false);
   assert.ok(status.updatedAt);
-  assert.equal(await removeStoredGithubToken(path), true);
-  assert.deepEqual(await storedGithubCredentialStatus(path), { configured: false, token: null, updatedAt: null });
+  await saveStoredGithubToken("org-a", `${token}_rotated`, directory);
+  assert.equal(await readStoredGithubToken("org-a", directory), `${token}_rotated`);
+  assert.equal(await removeStoredGithubToken("org-a", directory), true);
+  assert.deepEqual(await storedGithubCredentialStatus("org-a", directory), { configured: false, updatedAt: null });
+  assert.deepEqual(await listConfiguredGithubOrganizations(directory), ["org-b"]);
 });
 
-test("dashboard credential takes precedence so the UI can rotate an environment token", async () => {
+test("a previously UI-saved token is migrated once for one verified organization", async () => {
   const directory = await mkdtemp(join(tmpdir(), "backlog-atlas-auth-"));
-  const path = join(directory, "github-token");
-  await saveStoredGithubToken(token, path);
-  assert.equal(await resolveGithubToken(null, { GH_TOKEN: "ghp_environment_123456789012345", GH_TOKEN_FILE: path }), token);
+  await writeFile(join(directory, "github-token"), token, { mode: 0o600 });
+  const seen = [];
+  const options = { directory, organizations: ["org-a"], verify: async (...args) => seen.push(args) };
+  assert.equal(await migrateLegacyGithubToken(options), "org-a");
+  assert.deepEqual(seen, [["org-a", token]]);
+  assert.equal(await readStoredGithubToken("org-a", directory), token);
+  assert.equal(await removeStoredGithubToken("org-a", directory), true);
+  assert.equal(await migrateLegacyGithubToken(options), null);
+  assert.equal(await readStoredGithubToken("org-a", directory), null);
+});
+
+test("a shared legacy credential never becomes a fallback on a multi-organization deployment", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "backlog-atlas-auth-"));
+  await writeFile(join(directory, "github-token"), token);
+  const verify = async () => assert.fail("Legacy token must not be checked for an ambiguous organization");
+  assert.equal(await migrateLegacyGithubToken({ directory, organizations: ["org-a", "org-b"], verify }), null);
+  assert.equal(await migrateLegacyGithubToken({ directory, organizations: ["org-a"], verify }), null);
+  assert.deepEqual(await listConfiguredGithubOrganizations(directory), []);
+});
+
+test("GitHub calls reject missing scoped tokens before starting the CLI", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "backlog-atlas-auth-"));
+  const changes = { DATA_DIR: directory, GH_TOKEN: token, GITHUB_TOKEN: token, GH_TOKEN_FILE: join(directory, "github-token") };
+  for (const [name, value] of Object.entries(changes)) {
+    const old = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (old === undefined) delete process.env[name]; else process.env[name] = old; });
+  }
+  await writeFile(changes.GH_TOKEN_FILE, token);
+  await assert.rejects(ghRaw(["api", "user"]), /organization is required/);
+  await assert.rejects(withGithubOrganization("org-a", () => ghRaw(["api", "user"])), /No GitHub token is connected for org-a/);
+});
+
+test("collection cannot use one organization's token to target another organization's repository", () => {
+  assert.equal(githubOrganizationForTargets("", ["Org-A/repo"]), "org-a");
+  assert.equal(githubOrganizationForTargets("org-a", ["ORG-A/repo-a", "org-a/repo-b"]), "org-a");
+  assert.throws(() => githubOrganizationForTargets("org-a", ["org-b/repo"]), /must belong/);
+  assert.throws(() => githubCredentialPath("../org-b"), /valid GitHub login/);
 });
 
 test("credential validation rejects blank, short, and whitespace-bearing values", () => {

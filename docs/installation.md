@@ -4,13 +4,15 @@
 
 Run `docker compose up --build` from the repository root. Compose creates the volumes, prepares MariaDB credentials, waits for MariaDB, applies schema migrations, and starts the dashboard and workers. No organization is preselected. The dashboard opens at <http://localhost:4173>.
 
-Use **Home → Set up administrator** with the setup key shown in the app container logs. It is not shown to browser visitors and stops being accepted once an administrator exists. Treat it as a secret. If you started in background mode with `docker compose up -d --build`, retrieve the key with `docker compose logs app`. A deployment with `GH_TOKEN` already configured can prove ownership with that token instead.
+Use **Home → Set up administrator** with the one-time setup key shown in the app container logs. It is not shown to browser visitors and stops being accepted once an administrator exists. If Compose is running in the background, the key is in `docker compose logs app`. This is an administrator setup key, not a GitHub token.
 
-After creating the administrator, enter the organization login and a GitHub token with the read access needed for your organization and repositories. Choose **Add & collect**. The dashboard verifies and saves the token on its private volume; workers pick up the saved credential. Organization reports are available to visitors who can reach the dashboard; restrict access to the host or your trusted network.
+After creating the administrator, enter an organization login and its own GitHub token, then choose **Add & collect**. Repeat for each organization. The app verifies the token and saves it on the private `backlog-data` volume. To rotate or remove a token, select its organization on Home. GitHub tokens must be configured through this UI; environment tokens and GitHub CLI sign-ins are not used. Organization reports are available to visitors who can reach the dashboard; restrict access to your trusted network and use HTTPS when submitting credentials remotely.
 
 ## Existing installations
 
 Keep your current `.env` if it contains custom MariaDB credentials. Compose prepares credential files without rotating passwords on an initialized database. When an existing database still uses the previous bundled defaults, the first upgrade uses those defaults to keep it accessible. New installations use generated passwords unless explicit values are supplied.
+
+For a deployment with exactly one known organization and an existing administrator, the app verifies and migrates its previously UI-saved token once. If there are multiple organizations, the token cannot be verified, or credentials previously came from the environment, connect each organization on Home. Historical reports and admin accounts are kept.
 
 Apply changes with:
 
@@ -18,11 +20,11 @@ Apply changes with:
 sh scripts/deploy-compose.sh
 ```
 
-This rebuilds the shared app image, checks and applies schema migrations, recreates its long-running services, and verifies they use the new image. The first upgrade that adds credential files can recreate the MariaDB container with its existing volume; it does not delete or reinitialize database data. To rebuild the Trivy worker after scanner changes, run `docker compose up -d --build --no-deps trivy-scan`.
+This rebuilds the app and scanner images, applies schema migrations, starts the dashboard first, and recreates the workers. An upgrade does not delete or reinitialize database data.
 
 ## Optional configuration
 
-Use [.env.example](../.env.example) as a reference when setting overrides. `BACKLOG_PORT` changes the published port; set `BACKLOG_DASHBOARD_URL` to the address recipients can actually reach from their network. `GITHUB_ORG` and `GH_TOKEN` are optional startup defaults. For one-shot audits, set the target organization and use `docker compose --profile tools run --rm runner`.
+Use [.env.example](../.env.example) for optional non-GitHub settings. `BACKLOG_PORT` changes the published port; set `BACKLOG_DASHBOARD_URL` to the address recipients can reach. For a one-shot audit of an organization already connected on Home, use `docker compose --profile tools run --rm runner npm run cycle -- --org YOUR_ORG`.
 
 Check status with `docker compose ps` and follow a specific component with `docker compose logs -f app` or `docker compose logs -f backlog-collector`. Normal stops and rebuilds preserve the named volumes; do not use `down -v` unless intentionally deleting the installation's data.
 

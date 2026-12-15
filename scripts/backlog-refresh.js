@@ -9,6 +9,7 @@ import {
   parseBoundedInteger
 } from "../lib/backlog-refresh-control.js";
 import { ghJson } from "../lib/gh-client.js";
+import { listConfiguredGithubOrganizations } from "../lib/github-credentials.js";
 import {
   loadOrganizationRegistry,
   normalizeOrganization,
@@ -106,7 +107,7 @@ async function attempt(request = null, targetOrg = defaultOrg) {
   const requestId = request?.requestId || null;
   let decision;
   try {
-    decision = evaluateBacklogBudget(await ghJson(["api", "rate_limit"]), { coreReserve, searchReserve });
+    decision = evaluateBacklogBudget(await ghJson(["api", "rate_limit"], { org: targetOrg }), { coreReserve, searchReserve });
   } catch (error) {
     const message = `Unable to check GitHub API budget: ${error.message}`;
     if (requestId) lastHandledRequestId = requestId;
@@ -192,11 +193,11 @@ async function loop() {
         });
       }
     } else if (Date.now() >= nextRunAt) {
-      const organizations = await loadOrganizationRegistry(organizationRegistryPath, [defaultOrg]);
+      const organizations = await listConfiguredGithubOrganizations(dataDirectory);
       if (!organizations.length) nextRunAt = Date.now() + 10_000;
       for (const targetOrg of organizations) {
-        const outcome = await attempt(null, targetOrg);
-        if (outcome === "deferred" || stopped) break;
+        if (stopped) break;
+        await attempt(null, targetOrg);
       }
     }
     if (!stopped) await new Promise((resolveWait) => setTimeout(resolveWait, 2_000));
