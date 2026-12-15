@@ -1,4 +1,5 @@
 import { readReportCache, sameReport, writeReportCache } from "./report-cache.js";
+import { mountCatlas } from "./catlas.js";
 import { searchDashboard } from "./dashboard-search.js";
 import { buildMemberDirectory, isSharedBacklogQueue } from "./member-directory.js";
 
@@ -3589,6 +3590,10 @@ function startDashboardReports() {
   ]);
 }
 
+mountCatlas(() => ({
+  home: !byId("homePage").hidden,
+  organization: state.data.source === "snapshot" ? state.data.org : ""
+}));
 syncDedicatedPageFromLocation();
 loadAdminSession();
 const dashboardVisible = () => byId("homePage").hidden;

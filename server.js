@@ -20,6 +20,7 @@ import { ensureAdminSetupKey, readAdminSetupKey } from "./lib/admin-setup-key.js
 import { summarizePeople } from "./lib/summaries.js";
 import { loadLatestSnapshot, loadSnapshotHistory } from "./lib/snapshot-store.js";
 import { buildBacklogCalendar, calendarQueryWindow, validateCalendarRequest } from "./lib/backlog-calendar.js";
+import { answerCatlasQuestion, catlasQuestionLimit, classifyCatlasQuestion } from "./lib/catlas.js";
 import { buildPersonHistory, personHistoryQueryWindow } from "./lib/person-history.js";
 import { publicPolicy } from "./lib/policy.js";
 import { loadLatestTestHealth } from "./lib/repo-test-health-store.js";
@@ -41,6 +42,7 @@ import {
 import { loadLatestCiInventory } from "./lib/ci-inventory-store.js";
 import {
   excludeRemovedOrganizations,
+  isOrganizationRemoved,
   loadOrganizationRegistry,
   markOrganizationRemoved,
   mergeOrganizations,
@@ -107,6 +109,7 @@ const deliverySchedulePath = resolve(dataDirectory, "delivery-schedule.json");
 const dashboardUrl = String(process.env.BACKLOG_DASHBOARD_URL || "").trim();
 const adminFailures = new Map();
 const organizationChanges = new Set();
+let catlasBusy = false;
 const ADMIN_FAILURE_WINDOW_MS = 15 * 60 * 1000;
 const ADMIN_MAX_FAILURES = 5;
 const deliverySettingsAdminRequired = !/^(0|false|no|off)$/i.test(
@@ -118,7 +121,8 @@ const contentTypes = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml"
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp"
 };
 
 function reportEtag(kind, report) {
@@ -489,6 +493,46 @@ async function handleRequest(request, response) {
       }
     } catch {
       return json(response, 500, { error: "Unable to access this organization's GitHub token." });
+    }
+  }
+
+  if (url.pathname === "/api/catlas") {
+    if (request.method !== "POST") return json(response, 405, { error: "Method not allowed." });
+    if (request.headers["content-type"]?.split(";")[0].trim() !== "application/json") {
+      return json(response, 415, { error: "Questions must be submitted as JSON." });
+    }
+    let org, intent;
+    try {
+      const { org: selectedOrg, question } = await readJsonBody(request);
+      org = normalizeOrganization(selectedOrg);
+      if (typeof question !== "string" || !question.trim() || question.length > catlasQuestionLimit) {
+        throw new Error(`Enter a question of 1 to ${catlasQuestionLimit} characters.`);
+      }
+      intent = classifyCatlasQuestion(question);
+    } catch (error) {
+      return json(response, 400, { error: error.message });
+    }
+    if (catlasBusy) return json(response, 429, { error: "Catlas is already answering a question. Try again in a moment." });
+    catlasBusy = true;
+    try {
+      if (await isOrganizationRemoved(org, dataDirectory)) return json(response, 404, { error: "This organization was removed." });
+      if (intent === "unsupported") return json(response, 200, await answerCatlasQuestion({ intent }));
+      const snapshot = await loadLatestSnapshot({ org, dataDirectory });
+      const schedule = await loadDeliveryScheduleFromMariaDb(org) || await readJsonFile(deliverySchedulePath);
+      const timeZone = schedule?.timezone || defaultDeliverySchedule.timezone;
+      const result = await answerCatlasQuestion({ intent, snapshot, timeZone, loadObservations: async ({ since, until }) => {
+        if (mariaDbConfigured()) return loadBacklogSummaryHistoryFromMariaDb({ org, since, until, limit: 10_000 });
+        const history = await loadSnapshotHistory({ org, dataDirectory, limit: 3000 });
+        return history.filter(({ generatedAt }) => {
+          const timestamp = new Date(generatedAt);
+          return timestamp >= since && timestamp < until;
+        });
+      } });
+      return json(response, 200, result);
+    } catch {
+      return json(response, 503, { error: "Catlas couldn’t read the saved backlog data. Try again shortly." });
+    } finally {
+      catlasBusy = false;
     }
   }
 

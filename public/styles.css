@@ -284,6 +284,47 @@ footer { display: flex; justify-content: space-between; padding: 13px 2px; color
 dialog { width: min(500px, calc(100% - 30px)); padding: 0; border: 0; border-radius: 15px; color: var(--ink); background: white; box-shadow: 0 25px 80px rgba(9,31,21,.28); } dialog::backdrop { background: rgba(8,25,17,.57); backdrop-filter: blur(4px); } dialog form { min-width: 0; padding: 25px; }
 .detail-dialog { width: min(1180px, calc(100% - 36px)); max-height: calc(100dvh - 40px); overflow: auto; overscroll-behavior: contain; border: 1px solid rgba(18,61,43,.12); border-radius: 16px; background: #f8fbf6; box-shadow: 0 28px 90px rgba(7,29,19,.34); }
 .repository-detail-dialog { width: min(1400px, calc(100% - 36px)); }
+.catlas-widget { position: fixed; inset-inline-end: max(16px, env(safe-area-inset-right)); inset-block-end: max(16px, env(safe-area-inset-bottom)); z-index: 25; display: grid; justify-items: end; gap: 12px; max-width: calc(100% - 32px); pointer-events: none; }
+body:has(#settingsPage:not([hidden])) .catlas-widget { inset-block-end: max(78px, calc(env(safe-area-inset-bottom) + 62px)); }
+.catlas-launch { display: flex; align-items: center; gap: 9px; padding: 5px 14px 5px 5px; border: 1px solid #b5c8b9; border-radius: 999px; color: var(--forest); background: white; box-shadow: 0 6px 22px rgba(17,53,36,.18); font-size: 14px; font-weight: 800; white-space: nowrap; pointer-events: auto; }
+.catlas-launch:hover { border-color: var(--forest); background: #f4f9ef; }
+.catlas-launch:focus-visible, .catlas-welcome button:focus-visible { outline: 2px solid var(--forest); outline-offset: 3px; }
+.catlas-mascot { display: grid; place-items: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; background: #e8f3dd; }
+.catlas-mascot img { display: block; object-fit: contain; }
+.catlas-welcome { position: relative; display: flex; align-items: flex-start; gap: 6px; width: min(290px, 100%); padding: 13px 8px 13px 15px; border: 1px solid #cadace; border-radius: 14px; color: var(--forest); background: #fff; box-shadow: var(--shadow); pointer-events: auto; }
+.catlas-welcome::after { content: ""; position: absolute; inset-inline-end: 23px; bottom: -6px; width: 10px; height: 10px; border: solid #cadace; border-width: 0 1px 1px 0; background: #fff; transform: rotate(45deg); }
+.catlas-welcome strong { font-size: 15px; }
+.catlas-welcome p { margin: 3px 0 0; color: #455b4e; font-size: 13px; line-height: 1.45; }
+.catlas-welcome button { flex: 0 0 auto; min-width: 35px; min-height: 35px; padding: 0; border: 0; border-radius: 8px; color: var(--forest); background: #eff5ec; font-size: 20px; }
+.catlas-welcome button:hover { background: #e2efdd; }
+.catlas-widget ~ .toast { inset-block-end: max(82px, calc(env(safe-area-inset-bottom) + 66px)); }
+.catlas-dialog { inset: 0 0 0 auto; width: min(460px, 100%); max-width: none; height: 100dvh; max-height: none; margin: 0; border-radius: 15px 0 0 15px; }
+.catlas-dialog::backdrop { background: rgba(8,25,17,.4); backdrop-filter: none; }
+.catlas-panel { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; padding: clamp(14px, 4vw, 23px); }
+.catlas-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.catlas-heading { display: flex; align-items: center; gap: 10px; }
+.catlas-header h2 { margin: 4px 0 0; font-size: 27px; }
+.catlas-header button { min-width: 44px; min-height: 44px; font-size: 21px; }
+.catlas-description, .catlas-scope, .catlas-status { margin: 0; color: #52645a; font-size: 13px; line-height: 1.45; }
+.catlas-item a { color: var(--forest); text-underline-offset: 2px; }
+.catlas-scope { color: var(--forest); font-weight: 750; overflow-wrap: anywhere; }
+.catlas-choose { align-self: flex-start; color: var(--forest); font-size: 14px; font-weight: 750; text-underline-offset: 3px; }
+.catlas-messages { display: flex; flex: 1 1 auto; flex-direction: column; gap: 10px; min-height: 64px; margin: 0; padding: 0 2px 2px 0; overflow-y: auto; overscroll-behavior: contain; list-style: none; }
+.catlas-messages > li { width: fit-content; max-width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #f5f8f3; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.catlas-messages > li[data-from="user"] { align-self: flex-end; max-width: 88%; background: #e8f3df; }
+.catlas-messages > li > strong { color: var(--forest); font-size: 12px; }
+.catlas-messages p { margin: 3px 0 0; }
+.catlas-item { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.catlas-item small, .catlas-source { display: block; margin-top: 3px; color: #52645a; font-size: 11px; }
+.catlas-source { margin-top: 8px; }
+.catlas-prompts { display: flex; flex-wrap: wrap; gap: 6px; }
+.catlas-prompts button { min-height: 34px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--forest); background: white; font-size: 12px; }
+.catlas-prompts button:hover:not(:disabled) { background: #e8f3df; }
+.catlas-status:empty { display: none; }
+.catlas-dialog .catlas-form { display: flex; gap: 8px; padding: 0; }
+.catlas-form input { flex: 1; min-width: 0; min-height: 43px; padding: 9px; border: 1px solid #c7d5c9; border-radius: 8px; font-size: 14px; }
+.catlas-form button { min-width: 58px; font-size: 14px; }
+.catlas-panel button:disabled { opacity: .6; cursor: wait; }
 .detail-dialog[open] { animation: detail-pop .16s ease-out; }
 .detail-dialog::backdrop { background: rgba(8,25,17,.62); backdrop-filter: blur(5px); }
 .detail-dialog .repository-detail { margin: 0; border: 0; border-radius: 0; box-shadow: none; scroll-margin: 0; }
