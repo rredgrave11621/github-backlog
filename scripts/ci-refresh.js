@@ -19,7 +19,7 @@ let timer = null;
 function collect(org) {
   return new Promise((resolve) => {
     const startedAt = new Date();
-    console.log(`[ci-refresh] starting ${org} inventory at ${startedAt.toISOString()}`);
+    console.log(`[ci-collector] starting ${org} inventory at ${startedAt.toISOString()}`);
     child = spawn(process.execPath, [
       "scripts/collect-ci-inventory.js",
       "--org", org,
@@ -28,8 +28,8 @@ function collect(org) {
     ], { stdio: "inherit", env: process.env });
     child.once("exit", (code, signal) => {
       child = null;
-      if (code === 0) console.log(`[ci-refresh] inventory completed at ${new Date().toISOString()}`);
-      else console.error(`[ci-refresh] inventory failed (${signal || `exit ${code}`}); the last valid report remains available`);
+      if (code === 0) console.log(`[ci-collector] inventory completed at ${new Date().toISOString()}`);
+      else console.error(`[ci-collector] inventory failed (${signal || `exit ${code}`}); the last valid report remains available`);
       resolve();
     });
   });
@@ -42,10 +42,10 @@ async function loop() {
       await collect(org);
     }
   } catch (error) {
-    console.error(`[ci-refresh] could not read saved organizations: ${error.message}`);
+    console.error(`[ci-collector] could not read saved organizations: ${error.message}`);
   }
   if (stopped) return;
-  console.log(`[ci-refresh] next scan in ${intervalSeconds} seconds`);
+  console.log(`[ci-collector] next scan in ${intervalSeconds} seconds`);
   timer = setTimeout(loop, intervalSeconds * 1000);
 }
 
@@ -53,7 +53,7 @@ function stop(signal) {
   stopped = true;
   if (timer) clearTimeout(timer);
   if (child) child.kill("SIGTERM");
-  console.log(`[ci-refresh] stopping on ${signal}`);
+  console.log(`[ci-collector] stopping on ${signal}`);
 }
 
 process.on("SIGTERM", () => stop("SIGTERM"));

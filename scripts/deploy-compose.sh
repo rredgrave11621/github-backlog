@@ -4,7 +4,23 @@ set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_root"
 
-runtime_services="app backlog-refresh ci-refresh test-health-audit notification-delivery"
+runtime_services="app backlog-collector ci-collector test-health-audit notification-delivery"
+
+stop_legacy_collector() {
+  legacy_service=$1
+  legacy_container="backlog-atlas-${legacy_service}"
+  if ! metadata=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}:{{index .Config.Labels "com.docker.compose.service"}}:{{.State.Status}}' "$legacy_container" 2>/dev/null); then
+    return 0
+  fi
+  case "$metadata" in
+    "${COMPOSE_PROJECT_NAME:-backlog-atlas}:${legacy_service}:running"|"${COMPOSE_PROJECT_NAME:-backlog-atlas}:${legacy_service}:restarting")
+      echo "[deploy] Stopping legacy collector ${legacy_container} before starting its replacement..."
+      docker stop "$legacy_container"
+      ;;
+    "${COMPOSE_PROJECT_NAME:-backlog-atlas}:${legacy_service}:exited"|"${COMPOSE_PROJECT_NAME:-backlog-atlas}:${legacy_service}:created") ;;
+    *) echo "[deploy] Refusing to stop ${legacy_container}: unexpected project, service, or state (${metadata})." >&2; return 1 ;;
+  esac
+}
 
 wait_for_container() {
   container_name=$1
@@ -33,14 +49,17 @@ wait_for_container backlog-atlas-mariadb healthy
 echo "[deploy] Applying checksum-protected database migrations..."
 docker compose run --rm --no-deps db-init npm run db:migrate
 
+stop_legacy_collector backlog-refresh
+stop_legacy_collector ci-refresh
+
 echo "[deploy] Recreating every long-running consumer of the shared image..."
 # Force recreation is intentional: Compose otherwise leaves services attached to
 # the previous image ID when backlog-atlas:local is rebuilt under the same tag.
 docker compose up -d --no-deps --force-recreate $runtime_services
 
 wait_for_container backlog-atlas-dashboard healthy
-wait_for_container backlog-atlas-backlog-refresh
-wait_for_container backlog-atlas-ci-refresh
+wait_for_container backlog-atlas-backlog-collector
+wait_for_container backlog-atlas-ci-collector
 wait_for_container backlog-atlas-test-health-audit
 wait_for_container backlog-atlas-notification-delivery
 

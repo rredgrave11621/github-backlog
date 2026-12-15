@@ -12,8 +12,8 @@ x-mariadb-environment: &mariadb-environment
 
 # Packaged containers
 # - backlog-atlas-dashboard: dashboard UI and local report/refresh API
-# - backlog-atlas-backlog-refresh: scheduled and on-demand issues/PRs/reviews collector
-# - backlog-atlas-ci-refresh: five-minute GitHub Actions workflow inventory collector
+# - backlog-atlas-backlog-collector: scheduled and on-demand issues/PRs/reviews collector
+# - backlog-atlas-ci-collector: five-minute GitHub Actions workflow inventory collector
 # - backlog-atlas-test-health-audit: manual + configurable daily strict test execution audit
 # - backlog-atlas-trivy-scan: first-run + manual + configurable daily GHCR vulnerability scan
 # - backlog-atlas-notification-delivery: scheduled Google Chat + Gmail delivery
@@ -129,8 +129,8 @@ services:
       - run
       - cycle
 
-  ci-refresh:
-    container_name: backlog-atlas-ci-refresh
+  ci-collector:
+    container_name: backlog-atlas-ci-collector
     image: backlog-atlas:local
     healthcheck:
       disable: true
@@ -148,7 +148,7 @@ services:
     command:
       - npm
       - run
-      - ci-refresh
+      - ci-collector
     restart: unless-stopped
 
   test-health-audit:
@@ -212,8 +212,8 @@ services:
       - container-security-scan
     restart: unless-stopped
 
-  backlog-refresh:
-    container_name: backlog-atlas-backlog-refresh
+  backlog-collector:
+    container_name: backlog-atlas-backlog-collector
     image: backlog-atlas:local
     healthcheck:
       disable: true
@@ -239,7 +239,7 @@ services:
     command:
       - npm
       - run
-      - backlog-refresh
+      - backlog-collector
     restart: unless-stopped
 
   notification-delivery:

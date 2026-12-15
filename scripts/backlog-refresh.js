@@ -64,7 +64,7 @@ async function readJson(path) {
     return JSON.parse(await readFile(path, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return null;
-    console.warn(`[backlog-refresh] ignored invalid control file ${path}: ${error.message}`);
+    console.warn(`[backlog-collector] ignored invalid control file ${path}: ${error.message}`);
     return null;
   }
 }
@@ -116,7 +116,7 @@ async function attempt(request = null, targetOrg = defaultOrg) {
       failedRequestId: requestId, activeRequestId: null, lastError: message,
       nextRunAt: new Date(nextRunAt).toISOString()
     });
-    console.error(`[backlog-refresh] ${message}`);
+    console.error(`[backlog-collector] ${message}`);
     return "error";
   }
 
@@ -126,7 +126,7 @@ async function attempt(request = null, targetOrg = defaultOrg) {
       state: "deferred", org: targetOrg, activeRequestId: requestId, lastError: decision.reason,
       rateLimit: decision.budget, nextRunAt: new Date(nextRunAt).toISOString()
     });
-    console.warn(`[backlog-refresh] ${decision.reason} Deferred until ${new Date(nextRunAt).toISOString()}`);
+    console.warn(`[backlog-collector] ${decision.reason} Deferred until ${new Date(nextRunAt).toISOString()}`);
     return "deferred";
   }
 
@@ -137,7 +137,7 @@ async function attempt(request = null, targetOrg = defaultOrg) {
     lastRequestId: requestId || status.lastRequestId, lastStartedAt: startedAt,
     lastError: null, rateLimit: decision.budget
   });
-  console.log(`[backlog-refresh] starting ${requestId ? "manual" : "scheduled"} ${targetOrg} collection at ${startedAt}`);
+  console.log(`[backlog-collector] starting ${requestId ? "manual" : "scheduled"} ${targetOrg} collection at ${startedAt}`);
   const result = await collect(outputPath(targetOrg), targetOrg);
   nextRunAt = Date.now() + intervalSeconds * 1000;
 
@@ -150,7 +150,7 @@ async function attempt(request = null, targetOrg = defaultOrg) {
       failedRequestId: null, lastCompletedAt: completedAt, lastError: null,
       nextRunAt: new Date(nextRunAt).toISOString()
     });
-    console.log(`[backlog-refresh] collection completed at ${completedAt}`);
+    console.log(`[backlog-collector] collection completed at ${completedAt}`);
     return "completed";
   } else {
     const message = `Collection failed (${result.detail}); the last valid snapshot remains available.`;
@@ -159,7 +159,7 @@ async function attempt(request = null, targetOrg = defaultOrg) {
       failedRequestId: requestId, lastError: message,
       nextRunAt: new Date(nextRunAt).toISOString()
     });
-    console.error(`[backlog-refresh] ${message}`);
+    console.error(`[backlog-collector] ${message}`);
     return "error";
   }
 }
@@ -206,7 +206,7 @@ async function loop() {
 function stop(signal) {
   stopped = true;
   if (child) child.kill("SIGTERM");
-  console.log(`[backlog-refresh] stopping on ${signal}`);
+  console.log(`[backlog-collector] stopping on ${signal}`);
 }
 
 process.on("SIGTERM", () => stop("SIGTERM"));

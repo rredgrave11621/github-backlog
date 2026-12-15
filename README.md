@@ -65,8 +65,8 @@ The major runtime components are:
 | `db-secrets` | Compose-managed | Prepares persistent MariaDB credential files before startup | One-shot |
 | `db-init` | `backlog-atlas-db-init` | Applies checksum-protected schema migrations before dependent services start | One-shot at startup |
 | `app` | `backlog-atlas-dashboard` | Serves the static UI and local JSON API on port 4173 | Long-running |
-| `backlog-refresh` | `backlog-atlas-backlog-refresh` | Collects issues, PRs, reviews, members, owners, bot evidence, and scores every 15 minutes or on demand | Long-running |
-| `ci-refresh` | `backlog-atlas-ci-refresh` | Inventories GitHub Actions workflow-file presence every 5 minutes | Long-running |
+| `backlog-collector` | `backlog-atlas-backlog-collector` | Collects issues, PRs, reviews, members, owners, bot evidence, and scores every 15 minutes or on demand | Long-running |
+| `ci-collector` | `backlog-atlas-ci-collector` | Inventories GitHub Actions workflow-file presence every 5 minutes | Long-running |
 | `test-health-audit` | `backlog-atlas-test-health-audit` | Runs queued strict test-file, CI-wiring, and observed-runner audits manually or once per configured local day | Long-running |
 | `trivy-scan` | `backlog-atlas-trivy-scan` | Discovers GHCR packages and scans the newest tagged immutable digest sequentially; supports all-package schedules and one-package on-demand scans | Long-running |
 | `notification-delivery` | `backlog-atlas-notification-delivery` | Sends Google Chat reports/reminders and weekly per-person Gmail summaries | Long-running |
@@ -85,7 +85,7 @@ Named volumes survive normal container recreation:
 
 One scheduled or manual backlog refresh flows through the system as follows:
 
-1. `backlog-refresh` combines the default `GITHUB_ORG` with organizations registered in the UI.
+1. `backlog-collector` combines the default `GITHUB_ORG` with organizations registered in the UI.
 2. It checks GitHub's current core and Search API budgets. If the configured reserves would be crossed, it waits for reset instead of publishing a partial result.
 3. `lib/github-backlog.js` enumerates repositories, token-visible members, assigned issues, authored PRs, pending review requests, comments, reviews, and timeline evidence through `gh api`.
 4. `lib/repository-ownership.js` adds token-visible direct repository admins and organization team assignments. Missing GitHub permission becomes explicit `unavailable` evidence, not a guessed owner.
@@ -106,7 +106,7 @@ The normal dashboard refresh queues work instead of collecting GitHub data in th
 5. Write one immutable cycle directory and its SHA-256 manifest.
 6. Persist the completed backlog, test-health report, and summaries to MariaDB in one transaction.
 
-The five-minute `ci-refresh` component is intentionally cheaper and answers only “does a workflow file exist?” It does not replace the strict execution audit and cannot promote a repository to `runs-in-CI`.
+The five-minute `ci-collector` component is intentionally cheaper and answers only “does a workflow file exist?” It does not replace the strict execution audit and cannot promote a repository to `runs-in-CI`.
 
 ### Read and delivery path
 
@@ -286,13 +286,13 @@ The presence-only inventory remains available from `GET /api/ci-inventory/latest
 
 ### Five-minute automatic refresh
 
-The `ci-refresh` Docker service runs one inventory immediately and then repeats five minutes after each completed attempt. Failed attempts leave the last valid report untouched. The browser polls the latest full test-health artifact every five minutes, so a newly generated report cycle appears without a page reload; it does not rerun the API-expensive full audit every five minutes.
+The `ci-collector` Docker service runs one inventory immediately and then repeats five minutes after each completed attempt. Failed attempts leave the last valid report untouched. The browser polls the latest full test-health artifact every five minutes, so a newly generated report cycle appears without a page reload; it does not rerun the API-expensive full audit every five minutes.
 
 Start the dashboard and worker with the token from the authenticated GitHub CLI session:
 
 ```bash
-GH_TOKEN="$(gh auth token)" GITHUB_ORG=YOUR_ORG docker compose up -d app ci-refresh
-docker compose logs -f ci-refresh
+GH_TOKEN="$(gh auth token)" GITHUB_ORG=YOUR_ORG docker compose up -d app ci-collector
+docker compose logs -f ci-collector
 ```
 
 The interval defaults to `300` seconds and can be changed with `CI_REFRESH_SECONDS` (minimum 60 seconds).
@@ -310,7 +310,7 @@ Manual execution and schedule changes require an administrator session because a
 
 ### Fresh backlog automation and on-demand refresh
 
-The `backlog-refresh` service collects stale issues, authored pull requests, and unanswered review requests immediately at startup and then 15 minutes after every completed attempt. The longer cadence protects GitHub's 30-request-per-minute Search API budget while the CI workflow inventory remains on its separate five-minute schedule.
+The `backlog-collector` service collects stale issues, authored pull requests, and unanswered review requests immediately at startup and then 15 minutes after every completed attempt. The longer cadence protects GitHub's 30-request-per-minute Search API budget while the CI workflow inventory remains on its separate five-minute schedule.
 
 Before every scan, the worker reads GitHub's current rate-limit counters. By default it starts only when at least 1,150 core requests and 6 search requests remain, leaving reserves of 750 core and 5 search requests after the estimated scan cost. When budget is low, it defers until GitHub's reset time instead of publishing incomplete data.
 
@@ -598,10 +598,10 @@ Available commands:
 | `npm start` | Start the dashboard/API server |
 | `npm run collect` | Collect one deterministic backlog snapshot |
 | `npm run ci-inventory` | Collect workflow-file presence only |
-| `npm run ci-refresh` | Run the recurring presence worker |
+| `npm run ci-collector` | Run the recurring CI workflow inventory collector |
 | `npm run test-health` | Run one strict test-health audit from the command line |
 | `npm run test-health-audit` | Run the manual/daily audit queue worker |
-| `npm run backlog-refresh` | Run the recurring and on-demand backlog worker |
+| `npm run backlog-collector` | Run the recurring and on-demand backlog collector |
 | `npm run notification-delivery` | Run the Google Chat + Gmail schedule poller |
 | `npm run cycle` | Generate both complete reports and optional summaries |
 | `npm run db:migrate` | Apply MariaDB migrations |
@@ -668,7 +668,7 @@ backlog-atlas/
 Check the token, organization, and worker state:
 
 ```bash
-docker compose logs --tail=200 backlog-refresh
+docker compose logs --tail=200 backlog-collector
 docker compose logs --tail=200 app
 ```
 
@@ -676,7 +676,7 @@ Open `/api/backlog/refresh/status`. A failed attempt deliberately keeps the last
 
 ### A saved token did not trigger a visible refresh
 
-Confirm `backlog-refresh` is running and shares `backlog-data` with `app`. The UI queues the request, but the authenticated worker performs the GitHub scan.
+Confirm `backlog-collector` is running and shares `backlog-data` with `app`. The UI queues the request, but the authenticated worker performs the GitHub scan.
 
 ### A repository has a workflow but is not `runs-in-CI`
 
@@ -688,7 +688,7 @@ docker compose --profile tools run --rm runner
 
 ### Test health is older than workflow presence
 
-`ci-refresh` updates only the cheap presence inventory. The three-way test-health report changes after `npm run cycle` or the one-shot runner.
+`ci-collector` updates only the cheap presence inventory. The three-way test-health report changes after `npm run cycle` or the one-shot runner.
 
 ### Google Chat or Gmail does not send
 

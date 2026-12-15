@@ -24,4 +24,6 @@ This rebuilds the shared app image, checks and applies schema migrations, recrea
 
 Use [.env.example](../.env.example) as a reference when setting overrides. `BACKLOG_PORT` changes the published port; set `BACKLOG_DASHBOARD_URL` to the address recipients can actually reach from their network. `GITHUB_ORG` and `GH_TOKEN` are optional startup defaults. For one-shot audits, set the target organization and use `docker compose --profile tools run --rm runner`.
 
-Check status with `docker compose ps` and follow a specific component with `docker compose logs -f app` or `docker compose logs -f backlog-refresh`. Normal stops and rebuilds preserve the named volumes; do not use `down -v` unless intentionally deleting the installation's data.
+Check status with `docker compose ps` and follow a specific component with `docker compose logs -f app` or `docker compose logs -f backlog-collector`. Normal stops and rebuilds preserve the named volumes; do not use `down -v` unless intentionally deleting the installation's data.
+
+When upgrading a deployment that used `backlog-refresh` and `ci-refresh`, run `sh scripts/deploy-compose.sh`. It stops the two old containers before starting `backlog-collector` and `ci-collector`, so both sets of collectors cannot run at once. If upgrading manually, stop the existing `backlog-atlas-backlog-refresh` and `backlog-atlas-ci-refresh` containers before running `docker compose up`; keep the existing volumes.
