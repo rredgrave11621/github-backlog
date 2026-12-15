@@ -319,7 +319,7 @@ container_scan_runs
     └── container_vulnerability_findings
 ```
 
-`container_image_current` keeps the newest result per organization/package for fast dashboard reads. Historical scan results and individual CRITICAL/HIGH findings remain connected to their scan run.
+`container_package_inventories` stores the last successful GHCR package listing and its collection time, independently of scans. The dashboard and cooldown scheduler join it to the latest organization-wide run and `container_image_current`, which keeps the latest scan result or no-tag check per organization/package. This includes newly visible packages before they are scanned and excludes stale packages from the current view. Historical scan results and individual CRITICAL/HIGH findings remain connected to their scan run.
 
 ## Delivery, reminders, and refresh queues
 

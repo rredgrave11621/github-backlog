@@ -198,6 +198,7 @@ services:
       CONTAINER_SCAN_PLATFORM: "${CONTAINER_SCAN_PLATFORM:-linux/amd64}"
       CONTAINER_SCAN_DISCOVERY_CONCURRENCY: "${CONTAINER_SCAN_DISCOVERY_CONCURRENCY:-4}"
       CONTAINER_SCAN_ON_START: "${CONTAINER_SCAN_ON_START:-true}"
+      CONTAINER_SCAN_PRUNE_ARTIFACTS: "${CONTAINER_SCAN_PRUNE_ARTIFACTS:-false}"
     volumes:
       - backlog-data:/app/data
       - trivy-cache:/app/.cache/trivy

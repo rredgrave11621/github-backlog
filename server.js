@@ -27,8 +27,10 @@ import {
   validateTestHealthAuditSchedule
 } from "./lib/repository-audit-schedule.js";
 import {
+  loadContainerPackageFindings,
   loadContainerScanStatus,
   loadLatestContainerSecurityReport,
+  normalizeContainerPackageName,
   queueContainerScan,
   saveContainerScanSchedule,
   validateContainerScanSchedule
@@ -111,7 +113,8 @@ const contentTypes = {
 function reportEtag(kind, report) {
   // The same stored snapshot now generates a different summary on read.
   const representation = kind === "snapshot" ? "snapshot-v2" : kind;
-  const identity = `${representation}:${report?.org || ""}:${report?.generatedAt || ""}:${report?.teamPreferencesUpdatedAt || ""}`;
+  const inventoryRevision = kind.startsWith("container-security") ? `:inventory-v1:${report?.inventoryCollectedAt || ""}` : "";
+  const identity = `${representation}:${report?.org || ""}:${report?.generatedAt || ""}:${report?.teamPreferencesUpdatedAt || ""}${inventoryRevision}`;
   const digest = createHash("sha256").update(identity).digest("base64url").slice(0, 20);
   return `"${digest}"`;
 }
@@ -654,11 +657,32 @@ async function handleRequest(request, response) {
     if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
     try {
       const org = normalizeOrganization(url.searchParams.get("org")?.trim() || process.env.GITHUB_ORG || "");
-      const report = await loadLatestContainerSecurityReport(org);
+      const summaryOnly = url.searchParams.get("view") === "summary";
+      const report = await loadLatestContainerSecurityReport(org, { summaryOnly });
       if (!report) return json(response, 404, { error: "No completed container-security scan found." });
-      return sendReport(request, response, report, "container-security");
+      return sendReport(request, response, report, summaryOnly ? "container-security-summary-v1" : "container-security");
     } catch (error) {
       return json(response, 500, { error: error instanceof Error ? error.message : "Unable to load container-security results." });
+    }
+  }
+
+  if (url.pathname === "/api/container-security/findings") {
+    if (request.method !== "GET") return json(response, 405, { error: "Method not allowed." });
+    let org, packageName;
+    const scannedAt = new Date(url.searchParams.get("scannedAt") || "");
+    try {
+      org = normalizeOrganization(url.searchParams.get("org") || "");
+      packageName = normalizeContainerPackageName(url.searchParams.get("package"));
+      if (!packageName || !Number.isFinite(scannedAt.getTime())) throw new Error("A package and valid scan time are required.");
+    } catch (error) {
+      return json(response, 400, { error: error.message });
+    }
+    try {
+      const findings = await loadContainerPackageFindings(org, packageName, scannedAt);
+      if (!findings) return json(response, 404, { error: "These scan details are unavailable. Refresh and try again." });
+      return json(response, 200, { findings });
+    } catch {
+      return json(response, 500, { error: "Unable to load vulnerability details." });
     }
   }
 

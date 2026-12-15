@@ -249,7 +249,8 @@ button.year-day-cell:hover, button.year-day-cell:focus-visible { position: relat
 .test-health-generated { color: #87928c; font: 7px "DM Mono", monospace; }
 .test-health-metrics { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: #fafbf9; }
 .ci-inventory-metrics { grid-template-columns: repeat(5, 1fr); }
-.container-security-metrics { grid-template-columns: repeat(6, 1fr); }
+.container-security-metrics { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.container-security-panel .test-health-filter { flex-wrap: wrap; }
 .test-health-metrics div { display: grid; gap: 4px; padding: 14px 20px; border-right: 1px solid var(--line); }.test-health-metrics div:last-child { border-right: 0; }
 .test-health-metrics small { color: #87928c; text-transform: uppercase; letter-spacing: .1em; font-size: 6px; font-weight: 800; }.test-health-metrics strong { font-size: 20px; }
 .test-health-empty { display: grid; gap: 5px; padding: 34px 20px; color: #87928c; text-align: center; }.test-health-empty strong { color: var(--ink); font-size: 10px; }.test-health-empty span { font-size: 7px; }

@@ -3,16 +3,17 @@ import { hostname } from "node:os";
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { discoverGhcrTargets, summarizeContainerImages, summarizeTrivyReport } from "../lib/container-security.js";
+import { discoverGhcrTargets, listGhcrPackages, summarizeContainerImages, summarizeGhcrPackages, summarizeTrivyReport } from "../lib/container-security.js";
 import {
   claimNextContainerScan, completeContainerScanRequest, ensureContainerScanSchedule, failContainerScanRequest,
-  loadContainerScanStatus, loadLatestContainerSecurityReport, persistContainerSecurityReport,
+  listDueContainerInventories, loadContainerScanStatus, persistContainerSecurityReport, saveContainerInventory,
   queueContainerScan, queueDueContainerScans, recoverInterruptedContainerScans,
   updateContainerScanProgress, upsertCurrentContainerImage
 } from "../lib/container-security-store.js";
 import { ghJson } from "../lib/gh-client.js";
 import { resolveGithubToken } from "../lib/github-credentials.js";
 import { closeMariaDbPool } from "../lib/mariadb.js";
+import { artifactGraceMs, pruneContainerArtifacts } from "../lib/container-artifact-retention.js";
 
 const pollSeconds = Number(process.env.CONTAINER_SCAN_POLL_SECONDS || 30);
 const platform = process.env.CONTAINER_SCAN_PLATFORM || "linux/amd64";
@@ -21,6 +22,7 @@ const dataDirectory = resolve(process.env.DATA_DIR || "data");
 const cacheDirectory = resolve(process.env.TRIVY_CACHE_DIR || ".cache/trivy");
 const workerId = `${hostname()}:${process.pid}`;
 const scanOnStart = !["0", "false", "no"].includes(String(process.env.CONTAINER_SCAN_ON_START || "true").toLowerCase());
+const pruneArtifacts = /^(?:1|true|yes)$/i.test(process.env.CONTAINER_SCAN_PRUNE_ARTIFACTS || "");
 if (!Number.isInteger(pollSeconds) || pollSeconds < 10 || pollSeconds > 3600) throw new Error("CONTAINER_SCAN_POLL_SECONDS must be between 10 and 3600.");
 if (!/^linux\/[a-z0-9_.-]+$/i.test(platform)) throw new Error("CONTAINER_SCAN_PLATFORM must look like linux/amd64.");
 if (!Number.isInteger(discoveryConcurrency) || discoveryConcurrency < 1 || discoveryConcurrency > 8) throw new Error("CONTAINER_SCAN_DISCOVERY_CONCURRENCY must be between 1 and 8.");
@@ -28,6 +30,36 @@ if (!Number.isInteger(discoveryConcurrency) || discoveryConcurrency < 1 || disco
 let stopped = false;
 let timer = null;
 let wake = null;
+let nextInventoryCheck = 0;
+let nextArtifactPrune = 0;
+
+async function pruneSupersededArtifacts() {
+  if (!pruneArtifacts || Date.now() < nextArtifactPrune) return;
+  nextArtifactPrune = Date.now() + artifactGraceMs;
+  try {
+    const { removed, removedBytes } = await pruneContainerArtifacts({ dataDirectory, apply: true });
+    console.log(`[container-retention] removed ${removed} superseded files (${removedBytes} bytes)`);
+  } catch (error) {
+    console.warn(`[container-retention] cleanup stopped: ${error.message}`);
+  }
+}
+
+async function refreshContainerInventories() {
+  const now = Date.now();
+  if (now < nextInventoryCheck) return;
+  nextInventoryCheck = now + 5 * 60_000;
+  if (!await resolveGithubToken()) return;
+  for (const org of await listDueContainerInventories(new Date(now - 60 * 60_000))) {
+    if (stopped) break;
+    try {
+      const packages = summarizeGhcrPackages(await listGhcrPackages(org));
+      await saveContainerInventory(org, packages);
+      console.log(`[container-security] ${org}: refreshed inventory of ${packages.length} GHCR packages`);
+    } catch (error) {
+      console.warn(`[container-security] ${org}: GHCR inventory refresh failed; keeping the last successful inventory (${error.message})`);
+    }
+  }
+}
 
 function command(program, args, { env = process.env, input = null, timeoutMs = 20 * 60 * 1000 } = {}) {
   return new Promise((resolvePromise, reject) => {
@@ -122,14 +154,16 @@ async function scanTarget(org, target, trivyEnv, artifactDirectory) {
 async function runScan(request) {
   const token = await resolveGithubToken();
   if (!token) throw new Error("No saved GitHub token is available. Configure one with read:packages access.");
-  const account = await ghJson(["api", "user"], { token, timeout: 20_000 });
   const startedAt = new Date().toISOString();
   console.log(`[container-security] discovering GHCR packages for ${request.org}`);
   let discovery;
   try {
+    const inventory = await listGhcrPackages(request.org);
+    if (!request.packageName) await saveContainerInventory(request.org, summarizeGhcrPackages(inventory));
     discovery = await discoverGhcrTargets(request.org, {
       concurrency: discoveryConcurrency,
       packageName: request.packageName,
+      inventory,
       onProgress: async ({ completed, total, packageName }) => {
         await updateContainerScanProgress(request.id, completed, total);
         if (completed === total || completed % 10 === 0) {
@@ -140,13 +174,17 @@ async function runScan(request) {
   } catch (error) {
     throw new Error(`${error.message} The saved token may need the read:packages scope and organization SSO authorization.`);
   }
+  const checkedAt = new Date().toISOString();
+  const untagged = discovery.untagged.map((pkg) => ({ ...pkg, risk: "no_tag", platform, checkedAt }));
+  for (const image of untagged) await upsertCurrentContainerImage({ org: request.org, requestId: request.id, image });
   await updateContainerScanProgress(request.id, 0, discovery.targets.length);
-  const authDirectory = await mkdtemp(join(tmpdir(), "backlog-atlas-trivy-auth-"));
+  const authDirectory = discovery.targets.length ? await mkdtemp(join(tmpdir(), "backlog-atlas-trivy-auth-")) : null;
   const artifactDirectory = join(dataDirectory, "container-security", safeName(request.org), stamp(new Date(startedAt)));
-  await mkdir(artifactDirectory, { recursive: true });
   try {
-    const trivy = await prepareTrivy(token, account.login, authDirectory);
-    const vulnerabilityDbUpdatedAt = await vulnerabilityDatabaseUpdatedAt();
+    await mkdir(artifactDirectory, { recursive: true });
+    const account = authDirectory ? await ghJson(["api", "user"], { token, timeout: 20_000 }) : null;
+    const trivy = account ? await prepareTrivy(token, account.login, authDirectory) : null;
+    const vulnerabilityDbUpdatedAt = trivy ? await vulnerabilityDatabaseUpdatedAt() : null;
     const images = [];
     for (const [index, target] of discovery.targets.entries()) {
       if (stopped) throw new Error("Container scan worker is stopping.");
@@ -163,37 +201,26 @@ async function runScan(request) {
       await updateContainerScanProgress(request.id, index + 1, discovery.targets.length);
     }
     const generatedAt = new Date().toISOString();
-    const current = await loadLatestContainerSecurityReport(request.org);
-    const reportImages = request.packageName ? (current?.images || images) : images;
-    const packageCount = request.packageName
-      ? Math.max(Number(current?.summary?.packages || 0), reportImages.length)
-      : discovery.packages;
     const report = {
-      ...(current || {}),
       org: request.org,
       source: "trivy",
       startedAt,
       generatedAt,
       platform,
       selectionPolicy: "newest-tagged-digest-from-github-version-order",
-      trivyVersion: trivy.version,
+      trivyVersion: trivy?.version || null,
       vulnerabilityDbUpdatedAt,
       scope: request.packageName ? { type: "package", packageName: request.packageName } : { type: "organization" },
-      packagesWithoutTaggedImage: discovery.packagesWithoutTaggedImage,
-      summary: summarizeContainerImages(reportImages, packageCount),
-      images: reportImages
-    };
-    const persistedReport = request.packageName ? {
-      ...report,
-      summary: summarizeContainerImages(images, images.length),
+      packagesWithoutTaggedImage: untagged.map((image) => image.packageName),
+      summary: summarizeContainerImages([...images, ...untagged], discovery.packages),
       images
-    } : report;
-    await atomicWrite(join(artifactDirectory, "report.json"), `${JSON.stringify(persistedReport, null, 2)}\n`);
-    await persistContainerSecurityReport(request.id, persistedReport);
+    };
+    await atomicWrite(join(artifactDirectory, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+    await persistContainerSecurityReport(request.id, report);
     await completeContainerScanRequest(request.id);
     console.log(`[container-security] ${request.org}${request.packageName ? `/${request.packageName}` : ""} complete: ${images.length} image result${images.length === 1 ? "" : "s"} updated`);
   } finally {
-    await rm(authDirectory, { recursive: true, force: true });
+    if (authDirectory) await rm(authDirectory, { recursive: true, force: true });
   }
 }
 
@@ -207,6 +234,10 @@ function delay() {
 async function loop() {
   while (!stopped) {
     try {
+      await pruneSupersededArtifacts();
+      if (stopped) break;
+      await refreshContainerInventories();
+      if (stopped) break;
       const due = await queueDueContainerScans();
       for (const item of due) console.log(`[container-security] queued ${item.org}/${item.packageName} after ${item.cooldownHours}h cooldown`);
       const request = await claimNextContainerScan(workerId);

@@ -41,6 +41,8 @@ test("members and repositories have separate navigation categories and clean rou
   assert.match(script, /class="member-team-group"/);
   assert.match(script, /data-primary-team/);
   assert.match(script, /\/api\/snapshot\/team-forecasts/);
+  assert.match(script, /function loadTeamForecasts[\s\S]{0,400}page.dataset.directoryMode !== "members"/);
+  assert.doesNotMatch(script, /function startDashboardReports[\s\S]{0,650}loadTeamForecasts\(\)/);
   assert.match(script, /team-neglect-total/);
   assert.match(script, /team-trend/);
   assert.match(script, /Primary members/);

@@ -467,6 +467,8 @@
                   <button data-security-filter="high">High</button>
                   <button data-security-filter="clean">Clean</button>
                   <button data-security-filter="failed">Failed</button>
+                  <button data-security-filter="unknown">Not yet scanned</button>
+                  <button data-security-filter="no_tag">No tagged image</button>
                 </div>
               </div>
             </div>
@@ -493,8 +495,10 @@
               <button type="button" class="primary-action" id="runContainerScan">Scan all GHCR</button>
             </form>
             <div class="test-health-metrics container-security-metrics" id="containerSecurityMetrics" hidden>
-              <div><small>Packages</small><strong id="containerPackageCount">0</strong></div>
+              <div><small id="containerPackageLabel">GHCR packages</small><strong id="containerPackageCount">0</strong></div>
               <div><small>Scanned</small><strong id="containerScannedCount">0</strong></div>
+              <div><small>Not yet scanned</small><strong id="containerPendingCount">0</strong></div>
+              <div><small>No tagged image</small><strong id="containerNoTagCount">0</strong></div>
               <div><small>Critical images</small><strong id="containerCriticalCount">0</strong></div>
               <div><small>High risk</small><strong id="containerHighCount">0</strong></div>
               <div><small>Clean</small><strong id="containerCleanCount">0</strong></div>

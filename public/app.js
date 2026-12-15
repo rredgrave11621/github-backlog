@@ -79,6 +79,7 @@ const state = {
   },
   containerSecurity: null,
   containerSecurityExpandedPackage: null,
+  containerSecurityDetail: null,
   containerScan: {
     schedule: { enabled: true, cooldownHours: 12, updatedAt: null },
     request: null,
@@ -530,7 +531,7 @@ function applyTestHealthAuditAccess() {
   }
 }
 
-const containerRiskOrder = { unknown: 0, clean: 1, low: 2, moderate: 3, high: 4, critical: 5, failed: 6 };
+const containerRiskOrder = { unknown: 0, no_tag: 0, clean: 1, low: 2, moderate: 3, high: 4, critical: 5, failed: 6 };
 
 function containerRiskLabel(risk) {
   return {
@@ -540,12 +541,65 @@ function containerRiskLabel(risk) {
     low: "LOW",
     clean: "CLEAN",
     failed: "SCAN FAILED",
-    unknown: "NOT SCANNED"
+    unknown: "NOT SCANNED",
+    no_tag: "NO TAGGED IMAGE"
   }[risk] || String(risk || "unknown").toUpperCase();
 }
 
 function containerRiskBadge(risk = "unknown", title = "") {
   return `<span class="repo-security ${escapeHtml(risk)}"${title ? ` title="${escapeHtml(title)}"` : ""}>${escapeHtml(containerRiskLabel(risk))}</span>`;
+}
+
+function containerDetailKey(org, image) {
+  return JSON.stringify([org, image.packageName, image.scannedAt]);
+}
+
+function containerFindingDetails(report, image, priorityCount, fixableCount) {
+  if (!priorityCount) return `<p class="security-no-evidence">No Critical or High vulnerabilities were detected.</p>`;
+  const detail = state.containerSecurityDetail;
+  if (detail?.key !== containerDetailKey(report.org, image) || detail.loading) {
+    return `<p class="security-no-evidence" role="status">Loading Critical / High vulnerability details…</p>`;
+  }
+  if (detail.error) return `<p class="security-no-evidence" role="status">${escapeHtml(detail.error)}</p>`;
+  const priorityFindings = detail.findings.filter((finding) => ["CRITICAL", "HIGH"].includes(finding.severity));
+  if (!priorityFindings.length) return `<p class="security-no-evidence">Detailed Critical/High evidence will appear after this package’s next scan.</p>`;
+  const findingRows = priorityFindings.map((finding) => {
+    const primaryUrl = safeHttpUrl(finding.primaryUrl);
+    const vulnerability = primaryUrl
+      ? `<a href="${escapeHtml(primaryUrl)}" target="_blank" rel="noreferrer">${escapeHtml(finding.vulnerabilityId)}</a>`
+      : escapeHtml(finding.vulnerabilityId);
+    const fix = finding.fixedVersion
+      ? `<code>${escapeHtml(finding.fixedVersion)}</code>`
+      : `<span class="security-no-fix">No fix patch available right now</span>`;
+    return `<tr><td><span class="security-severity ${escapeHtml(finding.severity.toLowerCase())}">${escapeHtml(finding.severity)}</span></td><td>${vulnerability}</td><td>${escapeHtml(finding.packageName || "unknown")}</td><td><code>${escapeHtml(finding.installedVersion || "unknown")}</code></td><td>${fix}</td></tr>`;
+  }).join("");
+  const noFixCount = Math.max(0, Number(image.unfixedPriorityCount ?? (priorityCount - fixableCount)));
+  return `<div class="security-detail-head"><strong>Critical / High vulnerability details</strong><span>${fixableCount.toLocaleString()} fixable · ${noFixCount.toLocaleString()} without a fix patch · showing ${priorityFindings.length.toLocaleString()} of ${priorityCount.toLocaleString()}</span></div>
+    <table class="security-finding-table"><thead><tr><th>Severity</th><th>Vulnerability</th><th>Component</th><th>Installed</th><th>Fix patch</th></tr></thead><tbody>${findingRows}</tbody></table>`;
+}
+
+async function loadContainerFindingDetails() {
+  if (byId("repositoryHealthSection").hidden) return;
+  const report = state.containerSecurity;
+  const image = report?.images?.find((row) => row.packageName === state.containerSecurityExpandedPackage);
+  if (!image?.scannedAt || !(Number(image.counts?.CRITICAL || 0) + Number(image.counts?.HIGH || 0))) return;
+  const key = containerDetailKey(report.org, image);
+  if (state.containerSecurityDetail?.key === key && !state.containerSecurityDetail.error) return;
+  const detail = { key, loading: true, error: null, findings: [] };
+  state.containerSecurityDetail = detail;
+  renderContainerSecurity();
+  try {
+    const query = new URLSearchParams({ org: report.org, package: image.packageName, scannedAt: image.scannedAt });
+    const response = await fetch(`/api/container-security/findings?${query}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Unable to load vulnerability details.");
+    detail.findings = data.findings;
+  } catch (error) {
+    detail.error = error.message;
+  } finally {
+    detail.loading = false;
+    if (state.containerSecurityDetail === detail && state.containerSecurityExpandedPackage === image.packageName) renderContainerSecurity();
+  }
 }
 
 function renderContainerSecurity() {
@@ -569,9 +623,13 @@ function renderContainerSecurity() {
       .map((packageName) => `<option value="${escapeHtml(packageName)}">${escapeHtml(packageName)}</option>`).join("")}`;
     if (packageNames.includes(selected)) packageSelect.value = selected;
   }
-  byId("containerSecurityGenerated").textContent = `Scanned ${relativeTime(report.generatedAt)} · Trivy ${report.trivyVersion || "version unavailable"} · ${report.platform || "platform unavailable"}`;
+  const inventoryLabel = report.inventoryCollectedAt ? `GHCR inventory ${relativeTime(report.inventoryCollectedAt)}` : "GHCR inventory refresh pending";
+  byId("containerSecurityGenerated").textContent = [inventoryLabel, report.trivyVersion && `Trivy ${report.trivyVersion} · ${report.platform || "platform unavailable"}`].filter(Boolean).join(" · ");
+  byId("containerPackageLabel").textContent = report.inventoryCollectedAt ? "GHCR packages" : "Known packages";
   byId("containerPackageCount").textContent = summary.packages || 0;
   byId("containerScannedCount").textContent = summary.scanned || 0;
+  byId("containerPendingCount").textContent = summary.pending || 0;
+  byId("containerNoTagCount").textContent = summary.noTag || 0;
   byId("containerCriticalCount").textContent = summary.critical || 0;
   byId("containerHighCount").textContent = summary.high || 0;
   byId("containerCleanCount").textContent = summary.clean || 0;
@@ -579,50 +637,36 @@ function renderContainerSecurity() {
   const images = (report.images || []).filter((image) => state.containerSecurityFilter === "all" || image.risk === state.containerSecurityFilter);
   byId("containerSecurityRows").innerHTML = images.map((image) => {
     const packageName = image.packageName || "unknown";
-    const tags = (image.tags || []).slice(0, 3).join(", ") || "untagged";
+    const hasFindingsResult = !["unknown", "no_tag", "failed"].includes(image.risk);
+    const tags = (image.tags || []).slice(0, 3).join(", ") || "—";
     const hiddenTags = Math.max(0, (image.tags || []).length - 3);
-    const digest = String(image.digest || "unknown");
+    const digest = String(image.digest || "—");
     const error = image.error ? String(image.error).slice(0, 500) : "";
     const criticalCount = Number(image.counts?.CRITICAL || 0);
     const highCount = Number(image.counts?.HIGH || 0);
     const fixableCount = Number(image.fixableCount || 0);
     const priorityCount = criticalCount + highCount;
-    const noFixCount = Math.max(0, Number(image.unfixedPriorityCount ?? (priorityCount - fixableCount)));
-    const priorityFindings = (image.findings || []).filter((finding) => ["CRITICAL", "HIGH"].includes(finding.severity));
     const expanded = state.containerSecurityExpandedPackage === packageName;
     const cooldownHours = Number(state.containerScan.schedule.cooldownHours || 12);
-    const nextScanAt = image.scannedAt ? new Date(Date.parse(image.scannedAt) + cooldownHours * 60 * 60 * 1000) : null;
-    const nextScanLabel = nextScanAt
-      ? (nextScanAt.getTime() <= Date.now() ? "due now" : relativeTimeFuture(nextScanAt))
-      : "not scheduled";
+    const lastCheckedAt = image.checkedAt || image.scannedAt;
+    const nextScanAt = lastCheckedAt ? new Date(Date.parse(lastCheckedAt) + cooldownHours * 60 * 60 * 1000) : null;
+    const nextScanLabel = !state.containerScan.schedule.enabled ? "auto scan off"
+      : !nextScanAt || nextScanAt.getTime() <= Date.now() ? "eligible now" : relativeTimeFuture(nextScanAt);
     const packageCell = image.packageUrl
       ? `<a href="${escapeHtml(image.packageUrl)}" target="_blank" rel="noreferrer">${escapeHtml(packageName)}</a>`
       : `<strong>${escapeHtml(packageName)}</strong>`;
-    const findingRows = priorityFindings.map((finding) => {
-      const primaryUrl = safeHttpUrl(finding.primaryUrl);
-      const vulnerability = primaryUrl
-        ? `<a href="${escapeHtml(primaryUrl)}" target="_blank" rel="noreferrer">${escapeHtml(finding.vulnerabilityId)}</a>`
-        : escapeHtml(finding.vulnerabilityId);
-      const fix = finding.fixedVersion
-        ? `<code>${escapeHtml(finding.fixedVersion)}</code>`
-        : `<span class="security-no-fix">No fix patch available right now</span>`;
-      return `<tr><td><span class="security-severity ${escapeHtml(finding.severity.toLowerCase())}">${escapeHtml(finding.severity)}</span></td><td>${vulnerability}</td><td>${escapeHtml(finding.packageName || "unknown")}</td><td><code>${escapeHtml(finding.installedVersion || "unknown")}</code></td><td>${fix}</td></tr>`;
-    }).join("");
-    const details = priorityFindings.length
-      ? `<table class="security-finding-table"><thead><tr><th>Severity</th><th>Vulnerability</th><th>Component</th><th>Installed</th><th>Fix patch</th></tr></thead><tbody>${findingRows}</tbody></table>`
-      : `<p class="security-no-evidence">${priorityCount ? "Detailed Critical/High evidence will appear after this package’s next scan." : "No Critical or High vulnerabilities were detected."}</p>`;
     return `<tr>
       <td class="security-package">${packageCell}${error ? `<small title="${escapeHtml(error)}">${escapeHtml(error)}</small>` : ""}</td>
       <td>${image.repository ? escapeHtml(image.repository) : "—"}</td>
       <td class="security-tags">${escapeHtml(tags)}${hiddenTags ? ` +${hiddenTags}` : ""}</td>
       <td><code title="${escapeHtml(digest)}">${escapeHtml(digest.slice(0, 19))}${digest.length > 19 ? "…" : ""}</code></td>
-      <td class="security-count critical${criticalCount ? "" : " zero"}">${criticalCount.toLocaleString()}</td>
-      <td class="security-count high${highCount ? "" : " zero"}">${highCount.toLocaleString()}</td>
-      <td class="security-count fixable${fixableCount ? "" : " zero"}">${fixableCount.toLocaleString()}</td>
-      <td class="security-freshness"><strong>${escapeHtml(relativeTime(image.scannedAt))}</strong><small>Next: ${escapeHtml(nextScanLabel)}</small></td>
+      <td class="security-count critical${criticalCount ? "" : " zero"}">${hasFindingsResult ? criticalCount.toLocaleString() : "—"}</td>
+      <td class="security-count high${highCount ? "" : " zero"}">${hasFindingsResult ? highCount.toLocaleString() : "—"}</td>
+      <td class="security-count fixable${fixableCount ? "" : " zero"}">${hasFindingsResult ? fixableCount.toLocaleString() : "—"}</td>
+      <td class="security-freshness"><strong>${lastCheckedAt ? escapeHtml(relativeTime(lastCheckedAt)) : "Not checked"}</strong><small>Next: ${escapeHtml(nextScanLabel)}</small></td>
       <td>${containerRiskBadge(image.risk, error)}</td>
-      <td><button type="button" class="security-detail-toggle" data-security-details="${escapeHtml(packageName)}" aria-expanded="${expanded}">${expanded ? "Hide" : "View"}</button></td>
-    </tr><tr class="security-detail-row"${expanded ? "" : " hidden"}><td colspan="10"><div class="security-detail-head"><strong>Critical / High vulnerability details</strong><span>${fixableCount.toLocaleString()} fixable · ${noFixCount.toLocaleString()} without a fix patch · showing ${priorityFindings.length.toLocaleString()} of ${priorityCount.toLocaleString()}</span></div>${details}</td></tr>`;
+      <td>${hasFindingsResult ? `<button type="button" class="security-detail-toggle" data-security-details="${escapeHtml(packageName)}" aria-expanded="${expanded}">${expanded ? "Hide" : "View"}</button>` : "—"}</td>
+    </tr>${hasFindingsResult && expanded ? `<tr class="security-detail-row"><td colspan="10">${containerFindingDetails(report, image, priorityCount, fixableCount)}</td></tr>` : ""}`;
   }).join("");
 }
 
@@ -799,7 +843,9 @@ function renderMembers() {
       : inventory?.warning || "Refresh the backlog once to collect members visible to the GitHub token.";
   }
 
-  const forecasts = new Map((state.teamForecasts.data?.teams || []).map((team) => [team.slug, team]));
+  const forecastData = state.teamForecasts.data;
+  const forecastTeams = sameReport(forecastData, state.data) && forecastData?.timeZone === state.schedule.timezone ? forecastData.teams : [];
+  const forecasts = new Map(forecastTeams.map((team) => [team.slug, team]));
   byId("membersGrid").innerHTML = groups.map(({ team, members: groupMembers, score, actions, associatedScore, primaryCount, secondaryCount, severityCounts }, groupIndex) => {
     const orderedMembers = [...groupMembers].sort((left, right) => {
       if (left.relationship !== right.relationship) return left.relationship === "primary" ? -1 : 1;
@@ -932,6 +978,7 @@ function selectMember(login, { historyMode = "replace" } = {}) {
   }
   renderMembers();
   if (state.selectedMemberLogin) loadPersonHistory();
+  else loadTeamForecasts();
 }
 
 const personHistoryMetrics = ["score", "new", "warn", "crit", "nuke"];
@@ -1581,22 +1628,26 @@ async function loadBacklogCalendar({ month = state.backlogCalendar.month, view =
 }
 
 async function loadTeamForecasts({ org = state.org || state.data.org, timeZone = state.schedule.timezone } = {}) {
-  if (!org || org === "GitHub") return null;
-  const requested = { org, timeZone };
-  state.teamForecasts = { ...state.teamForecasts, loading: true, error: null };
+  const page = byId("organizationPage");
+  if (page.hidden || page.dataset.directoryMode !== "members" || state.selectedMemberLogin || !state.data.generatedAt) return null;
+  if (state.data.org?.toLowerCase() !== org?.toLowerCase()) return null;
+  const key = JSON.stringify([org.toLowerCase(), timeZone, state.data.generatedAt, state.data.teamPreferencesUpdatedAt || null]);
+  if (state.teamForecasts.key === key && !state.teamForecasts.error) return state.teamForecasts.data;
+  const request = { key, data: null, loading: true, error: null };
+  state.teamForecasts = request;
   renderMembers();
   try {
     const response = await fetch(`/api/snapshot/team-forecasts?org=${encodeURIComponent(org)}&timezone=${encodeURIComponent(timeZone)}`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not load team projections.");
-    if (state.org !== requested.org || state.schedule.timezone !== requested.timeZone) return null;
-    state.teamForecasts = { data, loading: false, error: null };
-    renderMembers();
+    if (state.teamForecasts !== request) return null;
+    state.teamForecasts = { key, data, loading: false, error: null };
+    if (!page.hidden && page.dataset.directoryMode === "members" && !state.selectedMemberLogin) renderMembers();
     return data;
   } catch (error) {
-    if (state.org !== requested.org || state.schedule.timezone !== requested.timeZone) return null;
-    state.teamForecasts = { data: null, loading: false, error: error.message };
-    renderMembers();
+    if (state.teamForecasts !== request) return null;
+    state.teamForecasts = { key, data: null, loading: false, error: error.message };
+    if (!page.hidden && page.dataset.directoryMode === "members" && !state.selectedMemberLogin) renderMembers();
     console.warn(error.message);
     return null;
   }
@@ -1848,6 +1899,7 @@ function openRepositoryHealthPage({ updateHistory = true } = {}) {
   one(".sidebar").classList.remove("open");
   if (updateHistory) updatePageUrl("repository-health", true);
   byId("repositoryHealthSection").scrollTo({ top: 0 });
+  loadContainerFindingDetails();
 }
 
 function closeRepositoryHealthPage({ updateHistory = true } = {}) {
@@ -1895,6 +1947,7 @@ function openMembersPage({ updateHistory = true } = {}) {
   renderMemberDetail();
   if (updateHistory) updatePageUrl("members", true);
   byId("organizationPage").scrollTo({ top: 0 });
+  loadTeamForecasts();
 }
 
 function closeOrganizationPage({ updateHistory = true } = {}) {
@@ -2765,6 +2818,7 @@ async function loadLatestSnapshot({ silent = false, org = state.org, fallbackToL
         render();
       }
       if (needsPersonHistory) await loadPersonHistory({ org: state.data.org });
+      loadTeamForecasts({ org: state.data.org });
       return state.data;
     }
     if (response.status === 404 && fallbackToLatest && org) {
@@ -2994,7 +3048,7 @@ async function loadLatestContainerSecurity({ silent = false, org = state.org } =
     const headers = validatingCurrentOrg && state.reportEtags.containerSecurity
       ? { "If-None-Match": state.reportEtags.containerSecurity }
       : {};
-    const response = await fetch(`/api/container-security/latest?org=${encodeURIComponent(org)}`, { headers });
+    const response = await fetch(`/api/container-security/latest?org=${encodeURIComponent(org)}&view=summary`, { headers });
     if (response.status === 304) return state.containerSecurity;
     if (response.status === 404) {
       if (state.containerSecurity?.org?.toLowerCase() !== org.toLowerCase()) state.containerSecurity = null;
@@ -3004,12 +3058,13 @@ async function loadLatestContainerSecurity({ silent = false, org = state.org } =
     }
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not read the container-security scan.");
-    const changed = !sameReport(state.containerSecurity, data);
+    const changed = !sameReport(state.containerSecurity, data) || state.containerSecurity?.inventoryCollectedAt !== data.inventoryCollectedAt;
     state.reportEtags.containerSecurity = response.headers.get("etag");
     if (changed) {
       state.containerSecurity = data;
       renderContainerSecurity();
       renderRepositories();
+      loadContainerFindingDetails();
     }
     return state.containerSecurity;
   } catch (error) {
@@ -3035,7 +3090,8 @@ async function loadContainerScanStatus({ silent = true, syncEditor = false, org 
       && (previous?.id !== data.request.id || previous?.progress?.current !== data.request.progress?.current);
     const latestResultChanged = Boolean(data.latestResult?.scannedAt)
       && data.latestResult.scannedAt !== previousScan.latestResult?.scannedAt;
-    if (completedNow || progressChanged || latestResultChanged) {
+    const inventoryChanged = data.inventoryCollectedAt !== previousScan.inventoryCollectedAt;
+    if (completedNow || progressChanged || latestResultChanged || inventoryChanged) {
       await loadLatestContainerSecurity({ silent: true, org });
     }
     return data;
@@ -3188,6 +3244,7 @@ byId("containerSecurityRows").addEventListener("click", (event) => {
   const packageName = button.dataset.securityDetails;
   state.containerSecurityExpandedPackage = state.containerSecurityExpandedPackage === packageName ? null : packageName;
   renderContainerSecurity();
+  loadContainerFindingDetails();
 });
 all("[data-repository-filter]").forEach((button) => button.addEventListener("click", () => {
   all("[data-repository-filter]").forEach((entry) => entry.classList.remove("active"));
@@ -3394,7 +3451,7 @@ function startDashboardReports() {
   populateTimezoneOptions(state.testHealthAudit.schedule.timezone, "testHealthAuditTimezone");
   Promise.allSettled([
     loadPolicy(), loadLatestSnapshot({ fallbackToLatest: !organizationFromUrl }), loadLatestTestHealth(), loadLatestContainerSecurity(),
-    loadSchedule(), loadBacklogCalendar(), loadTeamForecasts(), loadTestHealthAuditStatus({ syncEditor: true }), loadContainerScanStatus({ syncEditor: true })
+    loadSchedule(), loadBacklogCalendar(), loadTestHealthAuditStatus({ syncEditor: true }), loadContainerScanStatus({ syncEditor: true })
   ]);
 }
 

@@ -182,6 +182,8 @@ The compactor compresses legacy JSON and verifies the replacement before clearin
 
 Back up `mariadb-data`, `db-secrets`, and `backlog-data` securely. Keeping data in Docker volumes across deployments does not protect it from disk loss or accidental volume deletion. See the [database design](docs/database-design.md) for table relationships, verification, and the proposed (not implemented) cold archive.
 
+To reclaim space from raw Trivy reports, preview the cleanup with `docker compose run --rm --no-deps trivy-scan node scripts/prune-container-artifacts.js`. Add `--apply` to permanently remove eligible files. This keeps the newest successful raw scan per package and platform, the latest full scan, and files touched in the previous 24 hours. Only superseded files linked to stored scan runs are eligible; MariaDB findings and backlog files are unchanged. For daily cleanup, set `CONTAINER_SCAN_PRUNE_ARTIFACTS=true` and recreate `trivy-scan`.
+
 ## Run the draft
 
 ```bash
@@ -202,6 +204,10 @@ The dashboard has six user-facing areas:
 - **Settings** — a dedicated, bookmarkable `/settings` page for weekly report timing, Google Chat reminder control, Google Chat webhook, Gmail account, personal sample sends, member roles, and recipient mappings
 
 The browser is a view/controller over stored reports. Collection credentials remain on the server/worker side, and the browser never makes direct GitHub API calls.
+
+Image Security refreshes the token-visible GHCR package list separately from Trivy (about hourly). It lists one row per package, not one per tag or digest. **Scanned**, **Failed**, **Not yet scanned**, and **No tagged image** are distinct states. Packages without a scan result are eligible for the one-package cooldown queue; packages no longer in the visible inventory leave the current view without deleting historical results.
+
+The dashboard loads image counts without vulnerability details (`/api/container-security/latest?org=ORG&view=summary`). **View** loads findings for one package at its exact scan time. The existing endpoint without `view=summary` still returns the full report for automation. Team projections are loaded when opening the Members directory.
 
 Important endpoints:
 

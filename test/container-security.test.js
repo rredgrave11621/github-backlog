@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
+  joinContainerInventory,
   riskFromCounts,
   mergeContainerImageResults,
   selectNewestTaggedVersion,
-  summarizeContainerImages,
+  summarizeContainerImages, summarizeGhcrPackages,
   summarizeTrivyReport
 } from "../lib/container-security.js";
 import { normalizeContainerPackageName, selectDueContainerImage, validateContainerScanSchedule } from "../lib/container-security-store.js";
@@ -62,11 +63,41 @@ test("scan summary never counts failed images as clean scans", () => {
   assert.deepEqual(summarizeContainerImages([
     { risk: "clean", findingCount: 0, fixableCount: 0 },
     { risk: "failed", findingCount: 0, fixableCount: 0 },
-    { risk: "high", findingCount: 4, fixableCount: 2 }
-  ], 4), {
-    packages: 4, scanned: 2, failed: 1, critical: 0, high: 1,
+    { risk: "high", findingCount: 4, fixableCount: 2 },
+    { risk: "unknown" }, { risk: "no_tag" }
+  ]), {
+    packages: 5, scanned: 2, failed: 1, pending: 1, noTag: 1, critical: 0, high: 1,
     moderate: 0, low: 0, clean: 1, findings: 4, fixable: 2
   });
+});
+
+test("the GHCR inventory includes new packages and excludes removed packages without deleting scan results", () => {
+  const packages = summarizeGhcrPackages(Array.from({ length: 131 }, (_, i) => ({ name: `package-${i}` })));
+  const previous = [
+    { packageName: "PACKAGE-0", risk: "critical", scannedAt: "2026-12-14T00:00:00Z" },
+    { packageName: "package-1", risk: "no_tag", checkedAt: "2026-12-14T00:00:00Z" },
+    { packageName: "package-2", risk: "failed", scannedAt: "2026-12-14T00:00:00Z" },
+    { packageName: "removed", risk: "high", scannedAt: "2026-12-14T00:00:00Z" }
+  ];
+  const images = joinContainerInventory(packages, previous);
+  assert.equal(images.length, 131);
+  assert.equal(images.find((image) => image.packageName === "package-0").risk, "critical");
+  assert.equal(images.some((image) => image.packageName === "removed"), false);
+  assert.equal(previous.length, 4);
+  assert.deepEqual(joinContainerInventory([], previous), []);
+  assert.equal(summarizeContainerImages(images).pending, 128);
+  const due = selectDueContainerImage(images, 12, new Map(), new Date("2026-12-14T01:00:00Z"));
+  assert.equal(due.risk, "unknown");
+  assert.equal(due.lastAttemptAt, null);
+});
+
+test("a newer no-tag check takes precedence over older findings and respects cooldown", () => {
+  const previous = { packageName: "api", risk: "clean", scannedAt: "2026-12-13T00:00:00Z" };
+  const unchecked = { packageName: "api", risk: "no_tag", checkedAt: "2026-12-14T00:00:00Z" };
+  const images = mergeContainerImageResults([previous], [unchecked]);
+  assert.deepEqual(images, [unchecked]);
+  assert.equal(selectDueContainerImage(images, 12, new Map(), new Date("2026-12-14T01:00:00Z")), null);
+  assert.equal(selectDueContainerImage(images, 12, new Map(), new Date("2026-12-14T12:00:00Z")).packageName, "api");
 });
 
 test("incremental image results replace only the matching package", () => {
@@ -110,6 +141,19 @@ test("dashboard synchronizes each newly persisted image result", async () => {
   assert.match(storeSource, /latestResult/);
   assert.match(storeSource, /container_image_current/);
   assert.match(appSource, /latestResultChanged/);
+  assert.match(appSource, /inventoryChanged/);
   assert.match(appSource, /visibilitychange/);
   assert.match(appSource, /loadLatestContainerSecurity\(\{ silent: true, org \}\)/);
+});
+
+test("the dashboard requests the compact report and loads findings only for an opened package", async () => {
+  const [appSource, serverSource] = await Promise.all([
+    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+    readFile(new URL("../server.js", import.meta.url), "utf8")
+  ]);
+  assert.match(appSource, /\/api\/container-security\/latest\?org=.*&view=summary/);
+  assert.match(appSource, /URLSearchParams\(\{ org: report.org, package: image.packageName, scannedAt: image.scannedAt \}\)/);
+  assert.match(appSource, /\/api\/container-security\/findings\?\$\{query\}/);
+  assert.match(serverSource, /searchParams.get\("view"\) === "summary"/);
+  assert.match(serverSource, /loadContainerPackageFindings\(org, packageName, scannedAt\)/);
 });
