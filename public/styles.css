@@ -100,16 +100,18 @@ main { grid-column: 2; min-width: 0; }
 .home-action { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 0 14px; border-radius: 8px; font-size: 13px; font-weight: 800; text-decoration: none; }
 .home-admin .home-action { margin-top: 15px; }
 .home-org-list { display: grid; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; }
-.home-org-list li { display: flex; gap: 6px; }
-.home-org-list a { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; min-height: 46px; padding: 8px 12px; border: 1px solid #d8e1d5; border-radius: 8px; color: var(--forest); background: #f8fbf6; text-decoration: none; overflow-wrap: anywhere; }
-.home-org-list a:hover { border-color: #a3b6a5; background: #edf5eb; }
+.home-org-list > li { display: flex; align-items: stretch; border: 1px solid #d8e1d5; border-radius: 8px; background: #f8fbf6; }
+.home-org-list > li:hover, .home-org-list > li:focus-within { border-color: #a3b6a5; background: #edf5eb; }
+.home-org-list > li > a { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; min-height: 48px; padding: 8px 12px; border-radius: 7px; color: var(--forest); text-decoration: none; overflow-wrap: anywhere; }
+.home-org-list > li > a:hover .home-org-link-hint { text-decoration: underline; text-underline-offset: 2px; }
 .home-org-name { min-width: 0; display: inline-flex; align-items: center; gap: 10px; }
 .home-org-name .org-avatar { width: 32px; height: 32px; font-size: 12px; }
 .home-org-link-hint { font-size: 12px; font-weight: 750; white-space: nowrap; }
-.home-org-actions { position: relative; flex: 0 0 auto; }
-.home-org-actions summary { display: grid; place-items: center; width: 44px; height: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--forest); cursor: pointer; font: 700 22px/1 system-ui, sans-serif; list-style: none; }
+.home-org-actions { position: relative; display: grid; place-items: center; flex: 0 0 auto; border-inline-start: 1px solid var(--line); }
+.home-org-actions summary { display: grid; place-items: center; width: 44px; min-height: 44px; border-radius: 6px; color: var(--forest); cursor: pointer; font: 700 22px/1 system-ui, sans-serif; list-style: none; }
 .home-org-actions summary::-webkit-details-marker { display: none; }
-.home-org-actions summary:hover, .home-org-actions[open] summary { border-color: #a3b6a5; background: #edf5eb; }
+.home-org-actions summary:hover, .home-org-actions[open] summary { background: #e1eee1; }
+.home-org-list > li > a:focus-visible, .home-org-actions summary:focus-visible { outline: 2px solid var(--forest); outline-offset: -3px; }
 .home-org-action-menu { position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; min-width: 175px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: white; box-shadow: var(--shadow); }
 .home-org-action-menu button { display: block; width: 100%; padding: 9px; border: 0; border-radius: 5px; background: transparent; color: var(--forest); font-size: 12px; font-weight: 750; text-align: left; white-space: nowrap; }
 .home-org-action-menu button:hover, .home-org-action-menu button:focus-visible { background: #edf5eb; }
