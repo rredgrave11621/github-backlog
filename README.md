@@ -209,6 +209,8 @@ Image Security refreshes the token-visible GHCR package list separately from Tri
 
 The dashboard loads image counts without vulnerability details (`/api/container-security/latest?org=ORG&view=summary`). **View** loads findings for one package at its exact scan time. The existing endpoint without `view=summary` still returns the full report for automation. Team projections are loaded when opening the Members directory.
 
+Trivy allows 15 minutes per image by default. Set `CONTAINER_SCAN_TIMEOUT_MINUTES` (1–60) and recreate `trivy-scan` to adjust it. This does not change the scan cooldown.
+
 Important endpoints:
 
 | Method | Endpoint | Purpose |

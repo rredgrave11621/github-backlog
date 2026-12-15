@@ -16,6 +16,7 @@ import { closeMariaDbPool } from "../lib/mariadb.js";
 import { artifactGraceMs, pruneContainerArtifacts } from "../lib/container-artifact-retention.js";
 
 const pollSeconds = Number(process.env.CONTAINER_SCAN_POLL_SECONDS || 30);
+const scanTimeoutMinutes = Number(process.env.CONTAINER_SCAN_TIMEOUT_MINUTES || 15);
 const platform = process.env.CONTAINER_SCAN_PLATFORM || "linux/amd64";
 const discoveryConcurrency = Number(process.env.CONTAINER_SCAN_DISCOVERY_CONCURRENCY || 4);
 const dataDirectory = resolve(process.env.DATA_DIR || "data");
@@ -23,6 +24,7 @@ const cacheDirectory = resolve(process.env.TRIVY_CACHE_DIR || ".cache/trivy");
 const workerId = `${hostname()}:${process.pid}`;
 const pruneArtifacts = /^(?:1|true|yes)$/i.test(process.env.CONTAINER_SCAN_PRUNE_ARTIFACTS || "");
 if (!Number.isInteger(pollSeconds) || pollSeconds < 10 || pollSeconds > 3600) throw new Error("CONTAINER_SCAN_POLL_SECONDS must be between 10 and 3600.");
+if (!Number.isInteger(scanTimeoutMinutes) || scanTimeoutMinutes < 1 || scanTimeoutMinutes > 60) throw new Error("CONTAINER_SCAN_TIMEOUT_MINUTES must be a whole number from 1 to 60.");
 if (!/^linux\/[a-z0-9_.-]+$/i.test(platform)) throw new Error("CONTAINER_SCAN_PLATFORM must look like linux/amd64.");
 if (!Number.isInteger(discoveryConcurrency) || discoveryConcurrency < 1 || discoveryConcurrency > 8) throw new Error("CONTAINER_SCAN_DISCOVERY_CONCURRENCY must be between 1 and 8.");
 
@@ -130,9 +132,9 @@ async function scanTarget(org, target, trivyEnv, artifactDirectory) {
     await command("trivy", [
       "image", "--image-src", "remote", "--scanners", "vuln", "--format", "json",
       "--output", artifactPath, "--no-progress", "--cache-dir", cacheDirectory,
-      "--cache-backend", "memory",
+      "--cache-backend", "memory", "--timeout", `${scanTimeoutMinutes}m`,
       "--platform", platform, "--skip-db-update", "--skip-java-db-update", reference
-    ], { env: trivyEnv });
+    ], { env: trivyEnv, timeoutMs: (scanTimeoutMinutes + 5) * 60_000 });
     const parsed = JSON.parse(await readFile(artifactPath, "utf8"));
     const summary = summarizeTrivyReport(parsed);
     return {
