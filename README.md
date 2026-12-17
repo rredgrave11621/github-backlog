@@ -205,8 +205,6 @@ The dashboard has six user-facing areas:
 
 The browser is a view/controller over stored reports. Collection credentials remain on the server/worker side, and the browser never makes direct GitHub API calls.
 
-**Ask Catlas (preview):** Use the floating black-cat launcher in the bottom-right corner. A small welcome appears once per browser; the chat opens only when clicked. Choose a saved organization to ask about yesterday’s score, NUKE/CRIT priorities, or the seven-day projection. Like the reports, Catlas does not require an administrator login. It only reads saved reports: it does not use a language model, store chat history, or connect to Google Chat.
-
 Image Security refreshes the token-visible GHCR package list separately from Trivy (about hourly). It lists one row per package, not one per tag or digest. **Scanned**, **Failed**, **Not yet scanned**, and **No tagged image** are distinct states. Packages without a scan result are eligible for the one-package cooldown queue; packages no longer in the visible inventory leave the current view without deleting historical results.
 
 The dashboard loads image counts without vulnerability details (`/api/container-security/latest?org=ORG&view=summary`). **View** loads findings for one package at its exact scan time. The existing endpoint without `view=summary` still returns the full report for automation. Team projections are loaded when opening the Members directory.
