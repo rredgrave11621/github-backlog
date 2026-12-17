@@ -134,26 +134,27 @@ test("container scan cooldown is configurable and selects only the oldest expire
 });
 
 test("dashboard synchronizes each newly persisted image result", async () => {
-  const [appSource, storeSource] = await Promise.all([
-    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+  const [appSource, imageSecuritySource, storeSource] = await Promise.all([
+    readFile(new URL("../public/js/app.js", import.meta.url), "utf8"),
+    readFile(new URL("../public/js/features/repository-health/image-security.js", import.meta.url), "utf8"),
     readFile(new URL("../lib/container-security-store.js", import.meta.url), "utf8")
   ]);
   assert.match(storeSource, /latestResult/);
   assert.match(storeSource, /container_image_current/);
-  assert.match(appSource, /latestResultChanged/);
-  assert.match(appSource, /inventoryChanged/);
+  assert.match(imageSecuritySource, /latestResultChanged/);
+  assert.match(imageSecuritySource, /inventoryChanged/);
   assert.match(appSource, /visibilitychange/);
-  assert.match(appSource, /loadLatestContainerSecurity\(\{ silent: true, org \}\)/);
+  assert.match(imageSecuritySource, /loadLatestContainerSecurity\(\{ silent: true, org \}\)/);
 });
 
 test("the dashboard requests the compact report and loads findings only for an opened package", async () => {
-  const [appSource, serverSource] = await Promise.all([
-    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+  const [imageSecuritySource, serverSource] = await Promise.all([
+    readFile(new URL("../public/js/features/repository-health/image-security.js", import.meta.url), "utf8"),
     readFile(new URL("../server.js", import.meta.url), "utf8")
   ]);
-  assert.match(appSource, /\/api\/container-security\/latest\?org=.*&view=summary/);
-  assert.match(appSource, /URLSearchParams\(\{ org: report.org, package: image.packageName, scannedAt: image.scannedAt \}\)/);
-  assert.match(appSource, /\/api\/container-security\/findings\?\$\{query\}/);
+  assert.match(imageSecuritySource, /\/api\/container-security\/latest\?org=.*&view=summary/);
+  assert.match(imageSecuritySource, /URLSearchParams\(\{ org: report.org, package: image.packageName, scannedAt: image.scannedAt \}\)/);
+  assert.match(imageSecuritySource, /\/api\/container-security\/findings\?\$\{query\}/);
   assert.match(serverSource, /searchParams.get\("view"\) === "summary"/);
   assert.match(serverSource, /loadContainerPackageFindings\(org, packageName, scannedAt\)/);
 });

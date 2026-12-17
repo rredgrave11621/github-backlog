@@ -92,9 +92,10 @@ test("history batches larger than a command-line argument travel over stdin", as
 });
 
 test("neglect report exposes a month grid and daily severity datapoints", async () => {
-  const [html, script, styles, server] = await Promise.all([
+  const [html, script, calendar, styles, server] = await Promise.all([
     readFile(fileURLToPath(new URL("../public/index.html", import.meta.url)), "utf8"),
-    readFile(fileURLToPath(new URL("../public/app.js", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/js/app.js", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/js/features/backlog/calendar.js", import.meta.url)), "utf8"),
     readFile(fileURLToPath(new URL("../public/styles.css", import.meta.url)), "utf8"),
     readFile(fileURLToPath(new URL("../server.js", import.meta.url)), "utf8")
   ]);
@@ -109,9 +110,9 @@ test("neglect report exposes a month grid and daily severity datapoints", async 
   assert.match(html, /id="orgForecastScore"/);
   assert.match(script, /function renderBacklogCalendar\(\)/);
   assert.match(script, /function renderOrganizationForecast\(\)/);
-  assert.match(script, /calendarSeverities = \["new", "warn", "crit", "nuke"\]/);
+  assert.match(calendar, /calendarSeverities = \["new", "warn", "crit", "nuke"\]/);
   assert.match(script, /data-calendar-severity/);
-  assert.match(script, /function renderYearlyCalendar/);
+  assert.match(calendar, /function renderYearlyCalendar/);
   assert.match(styles, /\.calendar-matrix \{ --calendar-days: 31;/);
   assert.match(styles, /\.yearly-calendar-matrix/);
   assert.match(styles, /\.matrix-cell\.heat-6/);

@@ -1,3 +1,4 @@
+// Member directory rules shared by the dashboard and server-side team forecasts.
 const loginKey = (login) => String(login || "").toLowerCase();
 const sharedQueues = new Set(["unassigned", "unowned-pr", "unknown"]);
 

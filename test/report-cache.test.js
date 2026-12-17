@@ -5,7 +5,7 @@ import {
   REPORT_CACHE_KEY,
   sameReport,
   writeReportCache
-} from "../public/report-cache.js";
+} from "../public/js/core/report-cache.js";
 
 function memoryStorage() {
   const values = new Map();

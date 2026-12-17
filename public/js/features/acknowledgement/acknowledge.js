@@ -1,4 +1,5 @@
-const byId = (id) => document.getElementById(id);
+import { byId } from "../../core/dom.js";
+
 const token = new URLSearchParams(location.search).get("token") || "";
 
 function localTime(value) {

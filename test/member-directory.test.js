@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildMemberDirectory } from "../public/member-directory.js";
+import { buildMemberDirectory } from "../public/js/shared/member-directory.js";
 
 test("the Members directory includes backlog-only accounts without changing the GitHub roster", () => {
   const members = [

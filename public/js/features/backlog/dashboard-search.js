@@ -1,3 +1,4 @@
+// Search across backlog people, repositories, and work items.
 const normalize = (value) => String(value || "").toLowerCase().trim();
 
 function matches(values, tokens) {

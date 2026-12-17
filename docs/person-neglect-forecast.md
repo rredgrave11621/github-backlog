@@ -220,7 +220,9 @@ Every cell is the latest successful observation for that person on that local da
 - `lib/mariadb-report-store.js`: per-refresh persistence and history loading
 - `db/migrations/019_person_backlog_history.sql`: schema and historical backfill
 - `server.js`: read-only person-history API
-- `public/app.js`: dashboard state, heat map, and forecast presentation
+- `public/js/app.js`: dashboard history and forecast presentation
+- `public/js/core/state.js`: dashboard state and defaults
+- `public/js/features/backlog/calendar.js`: shared heat-map period and rendering helpers
 - `models/tests/test_neglect_score_forecast.py`: Python model unit tests
 - `test/person-history.test.js`: Node.js bridge and API contract tests
 

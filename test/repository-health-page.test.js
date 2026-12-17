@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 test("test execution and image security share one dedicated Repository Health page", async () => {
   const [html, script, styles] = await Promise.all([
     readFile(fileURLToPath(new URL("../public/index.html", import.meta.url)), "utf8"),
-    readFile(fileURLToPath(new URL("../public/app.js", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/js/app.js", import.meta.url)), "utf8"),
     readFile(fileURLToPath(new URL("../public/styles.css", import.meta.url)), "utf8")
   ]);
 

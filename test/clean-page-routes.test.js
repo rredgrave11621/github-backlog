@@ -5,16 +5,16 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
 test("dedicated dashboard pages use clean paths with direct-load server fallback", async () => {
-  const [html, script, server] = await Promise.all([
+  const [html, routes, server] = await Promise.all([
     readFile(fileURLToPath(new URL("../public/index.html", import.meta.url)), "utf8"),
-    readFile(fileURLToPath(new URL("../public/app.js", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/js/core/routes.js", import.meta.url)), "utf8"),
     readFile(fileURLToPath(new URL("../server.js", import.meta.url)), "utf8")
   ]);
 
   assert.match(html, /class="brand" href="\/"/);
-  assert.match(script, /url\.pathname = open \? `\/\$\{page\}` : "\/"/);
-  assert.match(script, /function dedicatedPageFromLocation\(\)/);
-  assert.doesNotMatch(script, /url\.hash = page/);
+  assert.match(routes, /url\.pathname = open \? `\/\$\{page\}` : "\/"/);
+  assert.match(routes, /function dedicatedPageFromLocation\(\)/);
+  assert.doesNotMatch(routes, /url\.hash = page/);
   assert.match(server, /new Set\(\["\/", "\/backlog", "\/members", "\/organization", "\/repository-health", "\/settings"\]\)/);
   assert.match(server, /dashboardRoutes\.has\(normalizedPath\)/);
 });
@@ -22,7 +22,7 @@ test("dedicated dashboard pages use clean paths with direct-load server fallback
 test("Home lists organizations without showing or loading the dashboard", async () => {
   const [html, script, styles] = await Promise.all([
     readFile(new URL("../public/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+    readFile(new URL("../public/js/app.js", import.meta.url), "utf8"),
     readFile(new URL("../public/styles.css", import.meta.url), "utf8")
   ]);
   assert.match(html, /id="navHome"[^>]*aria-current="page"/);
@@ -47,7 +47,7 @@ test("Home lists organizations without showing or loading the dashboard", async 
 test("scoring rules stay visible with no methodology modal or stale AI copy", async () => {
   const [html, script] = await Promise.all([
     readFile(new URL("../public/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../public/app.js", import.meta.url), "utf8")
+    readFile(new URL("../public/js/app.js", import.meta.url), "utf8")
   ]);
   assert.match(html, /id="policyTitle">Scoring policy/);
   assert.match(html, /id="repositoryDetailDialog"/);
@@ -59,7 +59,7 @@ test("scoring rules stay visible with no methodology modal or stale AI copy", as
 test("initial administrator setup is independent of GitHub, and the browser manages credentials per organization", async () => {
   const [html, script, compose] = await Promise.all([
     readFile(new URL("../public/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../public/app.js", import.meta.url), "utf8"),
+    readFile(new URL("../public/js/app.js", import.meta.url), "utf8"),
     readFile(new URL("../compose.yaml", import.meta.url), "utf8")
   ]);
   assert.match(html, /Organization token/);
@@ -72,7 +72,7 @@ test("initial administrator setup is independent of GitHub, and the browser mana
 });
 
 test("saved organization settings are admin-only and lock the credential target without starting a scan", async () => {
-  const script = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const script = await readFile(new URL("../public/js/app.js", import.meta.url), "utf8");
   const createElement = (properties = {}) => ({
     hidden: false, value: "", ...properties, attributes: {},
     setAttribute(key, value) { this.attributes[key] = value; },
@@ -122,7 +122,7 @@ test("saved organization settings are admin-only and lock the credential target 
 test("the current organization is displayed as a noninteractive header label", async () => {
   const [html, script] = await Promise.all([
     readFile(new URL("../public/index.html", import.meta.url), "utf8"),
-    readFile(new URL("../public/app.js", import.meta.url), "utf8")
+    readFile(new URL("../public/js/app.js", import.meta.url), "utf8")
   ]);
   assert.match(html, /<div class="org-identity">\s*<span class="org-avatar" aria-hidden="true">\s*<span id="orgInitial">G<\/span>\s*<img id="orgAvatar"[^>]*hidden>\s*<\/span>\s*<b id="orgName">GitHub<\/b>/);
   assert.match(script, /renderOrganizationIdentity\(state\.data\.org\)/);

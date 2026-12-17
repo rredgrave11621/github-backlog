@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { searchDashboard } from "../public/dashboard-search.js";
+import { searchDashboard } from "../public/js/features/backlog/dashboard-search.js";
 
 const data = {
   members: [

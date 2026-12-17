@@ -622,7 +622,14 @@ backlog-atlas/
 ├── public/
 │   ├── index.html                  # Dashboard structure and dialogs
 │   ├── styles.css                  # Responsive visual system
-│   └── app.js                      # Client state, rendering, API calls
+│   └── js/
+│       ├── app.js                  # Page wiring, report loading, and refresh timers
+│       ├── core/                   # State, routing, DOM helpers, dates, and report cache
+│       ├── features/
+│       │   ├── acknowledgement/    # Reminder acknowledgement page
+│       │   ├── backlog/            # Search, work-item cards, and heat-map helpers
+│       │   └── repository-health/  # Test audits and image security
+│       └── shared/                 # Member directory used by the browser and server
 ├── lib/
 │   ├── python-analytics.js        # Async Node.js-to-Python analytics bridge
 │   ├── github-backlog.js          # GitHub backlog/member collector

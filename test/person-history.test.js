@@ -70,7 +70,7 @@ test("server exposes deterministic person history without an LLM", async () => {
   const [server, html, script] = await Promise.all([
     readFile(fileURLToPath(new URL("../server.js", import.meta.url)), "utf8"),
     readFile(fileURLToPath(new URL("../public/index.html", import.meta.url)), "utf8"),
-    readFile(fileURLToPath(new URL("../public/app.js", import.meta.url)), "utf8")
+    readFile(fileURLToPath(new URL("../public/js/app.js", import.meta.url)), "utf8")
   ]);
   assert.match(server, /url\.pathname === "\/api\/snapshot\/person-history"/);
   assert.match(server, /loadPersonBacklogHistoryFromMariaDb/);

@@ -4,9 +4,11 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 test("members and repositories have separate navigation categories and clean routes", async () => {
-  const [html, script, styles] = await Promise.all([
+  const [html, script, routes, workItems, styles] = await Promise.all([
     readFile(fileURLToPath(new URL("../public/index.html", import.meta.url)), "utf8"),
-    readFile(fileURLToPath(new URL("../public/app.js", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/js/app.js", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/js/core/routes.js", import.meta.url)), "utf8"),
+    readFile(fileURLToPath(new URL("../public/js/features/backlog/work-items.js", import.meta.url)), "utf8"),
     readFile(fileURLToPath(new URL("../public/styles.css", import.meta.url)), "utf8")
   ]);
 
@@ -29,7 +31,7 @@ test("members and repositories have separate navigation categories and clean rou
   assert.match(script, /updatePageUrl\("members", true\)/);
   assert.match(script, /setActiveNav\("navOrganization"\)/);
   assert.match(script, /setActiveNav\("navMembers"\)/);
-  assert.match(script, /url\.pathname = "\/members"/);
+  assert.match(routes, /url\.pathname = "\/members"/);
   assert.match(script, /function loadPersonHistory/);
   assert.match(script, /personDashboardBack[\s\S]{0,240}selectMember\(null, \{ historyMode: "push" \}\)/);
   assert.match(script, /\/api\/snapshot\/person-history/);
@@ -57,10 +59,10 @@ test("members and repositories have separate navigation categories and clean rou
   assert.match(script, /aria-busy/);
   assert.match(html, /id="personActionsHeading">Pending work by urgency/);
   assert.match(html, /id="memberUrgencyGroups"/);
-  assert.match(script, /Completely forgotten/);
-  assert.match(script, /Needs attention/);
+  assert.match(workItems, /Completely forgotten/);
+  assert.match(workItems, /Needs attention/);
   assert.match(script, /memberUrgencyMarkup/);
-  assert.match(script, /workItem\(item, \{ showKind: true \}\)/);
+  assert.match(workItems, /workItem\(item, \{ showKind: true \}\)/);
   assert.match(styles, /\.member-urgency-group\.nuke/);
   assert.match(styles, /\.flag\.work-kind/);
   assert.match(styles, /\.person-history-loading/);
