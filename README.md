@@ -16,7 +16,7 @@ docker compose up --build
 2. Choose **Set up administrator** and enter the setup key printed in the Compose output.
 3. Enter an organization login and its read-only GitHub token on **Home**, then choose **Add & collect**. Repeat for each organization. No GitHub token is required in `.env` or on the command line.
 
-For background mode, existing installations, or a custom port, see the [Docker operations guide](docs/installation.md).
+Edit `x-deploy` in [compose.yaml](compose.yaml) for a custom port, dashboard URL, database, or worker settings. See the [Docker operations guide](docs/installation.md) for background mode and existing installations.
 
 ## Contents
 
@@ -121,22 +121,22 @@ The official Node.js MariaDB connector uses a bounded connection pool. All table
 
 The complete relationship model, write/read paths, retention rules, lossless compaction procedure, and optional future cold-archive design are documented in [docs/database-design.md](docs/database-design.md). The personal dashboard's daily history selection, regression equations, confidence rules, and limitations are documented in [docs/person-neglect-forecast.md](docs/person-neglect-forecast.md).
 
-Important configuration:
+For Docker, database settings are grouped under `x-deploy.database` in [compose.yaml](compose.yaml). Follow the [external database setup](docs/installation.md#external-mariadb) to store credentials privately and migrate existing data.
+
+When running without Compose, set the container's runtime environment directly. For example:
 
 ```text
 STORAGE_DRIVER=mariadb
-MARIADB_IMAGE=mariadb:11.4
 MARIADB_HOST=mariadb
 MARIADB_PORT=3306
 MARIADB_DATABASE=backlog_atlas
 MARIADB_USER=backlog_atlas
-MARIADB_PASSWORD=<application secret>
-MARIADB_ROOT_PASSWORD=<root initialization secret>
+MARIADB_PASSWORD_FILE=/path/to/app-password
 MARIADB_CONNECTION_LIMIT=6
 MARIADB_REQUIRED=true
 ```
 
-For an externally managed production database, set `MARIADB_HOST` and the credentials to the managed endpoint and run the migration command from a network-authorized deployment job:
+Run the migration command from a network-authorized deployment job:
 
 ```bash
 npm run db:migrate

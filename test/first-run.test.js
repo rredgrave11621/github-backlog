@@ -3,8 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { rootCertificates } from "node:tls";
 import { ensureAdminSetupKey, readAdminSetupKey } from "../lib/admin-setup-key.js";
-import { prepareDatabaseSecrets } from "../scripts/prepare-database-secrets.js";
+import { mariaDbConfig } from "../lib/mariadb.js";
+import { prepareDatabaseSecrets, storeExternalDatabaseSecret } from "../scripts/prepare-database-secrets.js";
 
 async function temporaryDirectory(t) {
   const directory = await mkdtemp(join(tmpdir(), "backlog-first-run-"));
@@ -46,6 +48,55 @@ test("initializing secret files for a legacy volume preserves its credentials", 
   });
   assert.equal(await readFile(join(custom, "app-password"), "utf8"), "custom-app-test");
   assert.equal(await readFile(join(custom, "root-password"), "utf8"), "custom-root-test");
+});
+
+test("external credentials stay separate from the bundled password and support verified TLS", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const bundledPasswordFile = join(directory, "app-password");
+  const externalPasswordFile = join(directory, "external-app-password");
+  const caFile = join(directory, "external-ca.pem");
+  await prepareDatabaseSecrets({ directory, dataDirectory: join(directory, "database"), env: { MARIADB_PASSWORD: "bundled-test" } });
+  await storeExternalDatabaseSecret({ directory, kind: "password", input: "old-external-test\n" });
+  await storeExternalDatabaseSecret({ directory, kind: "password", input: "external-test\n" });
+  await storeExternalDatabaseSecret({ directory, kind: "ca", input: rootCertificates[0] });
+  const shared = {
+    STORAGE_DRIVER: "mariadb",
+    MARIADB_HOST: "mariadb",
+    MARIADB_PORT: "3306",
+    MARIADB_DATABASE: "local_atlas",
+    MARIADB_PASSWORD_FILE: bundledPasswordFile,
+    MARIADB_EXTERNAL_HOST: "db.example",
+    MARIADB_EXTERNAL_PORT: "3307",
+    MARIADB_EXTERNAL_DATABASE: "remote_atlas",
+    MARIADB_EXTERNAL_PASSWORD_FILE: externalPasswordFile,
+    MARIADB_EXTERNAL_CA_FILE: caFile
+  };
+  const local = await mariaDbConfig({ ...shared, MARIADB_BUNDLED_ENABLED: "1" });
+  assert.equal(local.host, "mariadb");
+  assert.equal(local.database, "local_atlas");
+  assert.equal(local.password, "bundled-test");
+  assert.equal(local.ssl, undefined);
+  const external = await mariaDbConfig({ ...shared, MARIADB_BUNDLED_ENABLED: "0" });
+  assert.equal(external.host, "db.example");
+  assert.equal(external.port, 3307);
+  assert.equal(external.database, "remote_atlas");
+  assert.equal(external.password, "external-test");
+  assert.deepEqual(external.ssl, { rejectUnauthorized: true, ca: rootCertificates[0].trim() });
+  assert.equal(await readFile(bundledPasswordFile, "utf8"), "bundled-test");
+});
+
+test("external mode fails closed if the endpoint or credential is missing", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const env = {
+    STORAGE_DRIVER: "mariadb",
+    MARIADB_BUNDLED_ENABLED: "0",
+    MARIADB_EXTERNAL_HOST: "db.example",
+    MARIADB_EXTERNAL_DATABASE: "remote_atlas",
+    MARIADB_EXTERNAL_PASSWORD_FILE: join(directory, "missing")
+  };
+  await assert.rejects(mariaDbConfig({ ...env, MARIADB_EXTERNAL_HOST: "" }), /MARIADB_EXTERNAL_HOST/);
+  await assert.rejects(mariaDbConfig({ ...env, MARIADB_EXTERNAL_PORT: "66000" }), /MARIADB_EXTERNAL_PORT/);
+  await assert.rejects(mariaDbConfig(env), /External MariaDB password is missing/);
 });
 
 test("the administrator setup key is persisted privately across restarts", async (t) => {

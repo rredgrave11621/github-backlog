@@ -1,14 +1,57 @@
 name: backlog-atlas
 
-x-mariadb-environment: &mariadb-environment
-  STORAGE_DRIVER: mariadb
-  MARIADB_HOST: mariadb
-  MARIADB_PORT: "3306"
-  MARIADB_DATABASE: "${MARIADB_DATABASE:-backlog_atlas}"
-  MARIADB_USER: "${MARIADB_USER:-backlog_atlas}"
-  MARIADB_PASSWORD_FILE: /run/backlog-atlas-db/app-password
-  MARIADB_CONNECTION_LIMIT: "${MARIADB_CONNECTION_LIMIT:-6}"
-  MARIADB_REQUIRED: "${MARIADB_REQUIRED:-true}"
+# Deployment settings. The services below reuse these values; no .env file is needed.
+# Keep credentials in the private volumes, not in this section.
+x-deploy:
+  dashboard:
+    ports: &dashboard-ports
+      - "4173:4173"
+    environment: &dashboard-environment
+      BACKLOG_DASHBOARD_URL: "http://localhost:4173"
+  database:
+    # 1 enables the bundled MariaDB; 0 uses the external settings below.
+    bundledEnabled: &bundled-mariadb-enabled 1
+    bundledImage: &mariadb-image mariadb:11.4
+    environment: &mariadb-environment
+      MARIADB_BUNDLED_ENABLED: *bundled-mariadb-enabled
+      # The external IP or hostname must match the server's TLS certificate.
+      MARIADB_EXTERNAL_HOST: ""
+      MARIADB_EXTERNAL_PORT: "3306"
+      MARIADB_EXTERNAL_DATABASE: backlog_atlas
+      STORAGE_DRIVER: mariadb
+      MARIADB_HOST: mariadb
+      MARIADB_PORT: "3306"
+      MARIADB_DATABASE: &mariadb-database backlog_atlas
+      MARIADB_USER: &mariadb-user backlog_atlas
+      MARIADB_PASSWORD_FILE: /run/backlog-atlas-db/app-password
+      MARIADB_CONNECTION_LIMIT: "6"
+      MARIADB_REQUIRED: "true"
+  workers:
+    collector: &collector-environment
+      STALE_DAYS: "7"
+      GH_CONCURRENCY: &github-concurrency "6"
+    backlog: &backlog-environment
+      BACKLOG_REFRESH_SECONDS: "900"
+      BACKLOG_CORE_RESERVE: "750"
+      BACKLOG_SEARCH_RESERVE: "5"
+    ci: &ci-environment
+      GH_CONCURRENCY: *github-concurrency
+      CI_REFRESH_SECONDS: "300"
+    testHealth: &test-health-environment
+      GH_CONCURRENCY: &test-health-concurrency "4"
+      TEST_HEALTH_CONCURRENCY: *test-health-concurrency
+      TEST_HEALTH_AUDIT_POLL_SECONDS: "30"
+    trivy: &trivy-environment
+      CONTAINER_SCAN_POLL_SECONDS: "30"
+      CONTAINER_SCAN_TIMEOUT_MINUTES: "15"
+      CONTAINER_SCAN_PLATFORM: linux/amd64
+      CONTAINER_SCAN_DISCOVERY_CONCURRENCY: "4"
+      CONTAINER_SCAN_PRUNE_ARTIFACTS: "false"
+    notifications: &notification-environment
+      NOTIFICATION_POLL_SECONDS: "30"
+      NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES: "30"
+    maintenance: &maintenance-environment
+      MARIADB_COMPACTION_BATCH_SIZE: "25"
 
 # Packaged containers
 # - backlog-atlas-dashboard: dashboard UI and local report/refresh API
@@ -20,11 +63,9 @@ x-mariadb-environment: &mariadb-environment
 # - backlog-atlas-report-runner: optional one-shot full backlog + test-health report cycle
 services:
   db-secrets:
+    scale: *bundled-mariadb-enabled
     image: backlog-atlas:local
     user: "0:0"
-    environment:
-      MARIADB_PASSWORD: "${MARIADB_PASSWORD:-}"
-      MARIADB_ROOT_PASSWORD: "${MARIADB_ROOT_PASSWORD:-}"
     volumes:
       - db-secrets:/run/backlog-atlas-db
       - mariadb-data:/var/lib/mysql:ro
@@ -32,12 +73,13 @@ services:
     restart: "no"
 
   mariadb:
+    scale: *bundled-mariadb-enabled
     container_name: backlog-atlas-mariadb
-    image: "${MARIADB_IMAGE:-mariadb:11.4}"
+    image: *mariadb-image
     environment:
       TZ: UTC
-      MARIADB_DATABASE: "${MARIADB_DATABASE:-backlog_atlas}"
-      MARIADB_USER: "${MARIADB_USER:-backlog_atlas}"
+      MARIADB_DATABASE: *mariadb-database
+      MARIADB_USER: *mariadb-user
       MARIADB_PASSWORD_FILE: /run/backlog-atlas-db/app-password
       MARIADB_ROOT_PASSWORD_FILE: /run/backlog-atlas-db/root-password
     volumes:
@@ -67,6 +109,7 @@ services:
     depends_on:
       mariadb:
         condition: service_healthy
+        required: false # External mode has no bundled database container.
     command:
       - npm
       - run
@@ -78,15 +121,13 @@ services:
     build:
       context: .
     image: backlog-atlas:local
-    ports:
-      - "${BACKLOG_PORT:-4173}:4173"
+    ports: *dashboard-ports
     environment:
-      <<: *mariadb-environment
+      <<: [*mariadb-environment, *dashboard-environment]
       NODE_ENV: production
       PORT: "4173"
       DATA_DIR: /app/data
       POLICY_FILE: /app/config/backlog-policy.json
-      BACKLOG_DASHBOARD_URL: "${BACKLOG_DASHBOARD_URL:-http://localhost:4173}"
       ACKNOWLEDGEMENT_SECRET_FILE: /app/data/acknowledgement-secret
       GMAIL_CONFIG_FILE: /app/data/gmail.json
       # Credentials, test sends, manual reports, mappings, and schedule changes are admin-only.
@@ -106,9 +147,7 @@ services:
     profiles:
       - tools
     environment:
-      <<: *mariadb-environment
-      STALE_DAYS: "${STALE_DAYS:-7}"
-      GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
+      <<: [*mariadb-environment, *collector-environment]
       POLICY_FILE: /app/config/backlog-policy.json
       DATA_DIR: /app/data
     volumes:
@@ -129,8 +168,7 @@ services:
     healthcheck:
       disable: true
     environment:
-      GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
-      CI_REFRESH_SECONDS: "${CI_REFRESH_SECONDS:-300}"
+      <<: *ci-environment
       DATA_DIR: /app/data
       POLICY_FILE: /app/config/backlog-policy.json
     volumes:
@@ -148,10 +186,7 @@ services:
     healthcheck:
       disable: true
     environment:
-      <<: *mariadb-environment
-      GH_CONCURRENCY: "${GH_CONCURRENCY:-4}"
-      TEST_HEALTH_CONCURRENCY: "${TEST_HEALTH_CONCURRENCY:-4}"
-      TEST_HEALTH_AUDIT_POLL_SECONDS: "${TEST_HEALTH_AUDIT_POLL_SECONDS:-30}"
+      <<: [*mariadb-environment, *test-health-environment]
       DATA_DIR: /app/data
       POLICY_FILE: /app/config/backlog-policy.json
     volumes:
@@ -176,14 +211,9 @@ services:
     healthcheck:
       disable: true
     environment:
-      <<: *mariadb-environment
+      <<: [*mariadb-environment, *trivy-environment]
       DATA_DIR: /app/data
       TRIVY_CACHE_DIR: /app/.cache/trivy
-      CONTAINER_SCAN_POLL_SECONDS: "${CONTAINER_SCAN_POLL_SECONDS:-30}"
-      CONTAINER_SCAN_TIMEOUT_MINUTES: "${CONTAINER_SCAN_TIMEOUT_MINUTES:-15}"
-      CONTAINER_SCAN_PLATFORM: "${CONTAINER_SCAN_PLATFORM:-linux/amd64}"
-      CONTAINER_SCAN_DISCOVERY_CONCURRENCY: "${CONTAINER_SCAN_DISCOVERY_CONCURRENCY:-4}"
-      CONTAINER_SCAN_PRUNE_ARTIFACTS: "${CONTAINER_SCAN_PRUNE_ARTIFACTS:-false}"
     volumes:
       - backlog-data:/app/data
       - trivy-cache:/app/.cache/trivy
@@ -203,12 +233,7 @@ services:
     healthcheck:
       disable: true
     environment:
-      <<: *mariadb-environment
-      STALE_DAYS: "${STALE_DAYS:-7}"
-      GH_CONCURRENCY: "${GH_CONCURRENCY:-6}"
-      BACKLOG_REFRESH_SECONDS: "${BACKLOG_REFRESH_SECONDS:-900}"
-      BACKLOG_CORE_RESERVE: "${BACKLOG_CORE_RESERVE:-750}"
-      BACKLOG_SEARCH_RESERVE: "${BACKLOG_SEARCH_RESERVE:-5}"
+      <<: [*mariadb-environment, *collector-environment, *backlog-environment]
       DATA_DIR: /app/data
       POLICY_FILE: /app/config/backlog-policy.json
     volumes:
@@ -230,12 +255,9 @@ services:
     healthcheck:
       disable: true
     environment:
-      <<: *mariadb-environment
+      <<: [*mariadb-environment, *dashboard-environment, *notification-environment]
       GOOGLE_CHAT_WEBHOOK_FILE: /app/data/google-chat-webhook
       GMAIL_CONFIG_FILE: /app/data/gmail.json
-      NOTIFICATION_POLL_SECONDS: "${NOTIFICATION_POLL_SECONDS:-30}"
-      NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES: "${NOTIFICATION_MAX_SNAPSHOT_AGE_MINUTES:-30}"
-      BACKLOG_DASHBOARD_URL: "${BACKLOG_DASHBOARD_URL:-http://localhost:4173}"
       ACKNOWLEDGEMENT_SECRET_FILE: /app/data/acknowledgement-secret
       DATA_DIR: /app/data
       POLICY_FILE: /app/config/backlog-policy.json
@@ -258,8 +280,7 @@ services:
     profiles:
       - maintenance
     environment:
-      <<: *mariadb-environment
-      MARIADB_COMPACTION_BATCH_SIZE: "${MARIADB_COMPACTION_BATCH_SIZE:-25}"
+      <<: [*mariadb-environment, *maintenance-environment]
     volumes:
       - db-secrets:/run/backlog-atlas-db:ro
     depends_on:

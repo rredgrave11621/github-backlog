@@ -2,6 +2,7 @@
 .github
 .env
 .env.*
+compose.override.yaml
 node_modules
 npm-debug.log*
 previews

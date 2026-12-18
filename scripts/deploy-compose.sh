@@ -7,6 +7,10 @@ cd "$project_root"
 workers="backlog-collector ci-collector test-health-audit notification-delivery trivy-scan"
 runtime_services="app $workers"
 
+compose() {
+  docker compose --env-file /dev/null "$@"
+}
+
 stop_legacy_collector() {
   legacy_service=$1
   legacy_container="backlog-atlas-${legacy_service}"
@@ -41,14 +45,11 @@ wait_for_container() {
 }
 
 echo "[deploy] Building the app and Trivy images..."
-docker compose build app trivy-scan
+compose build app trivy-scan
 
-echo "[deploy] Ensuring MariaDB is healthy..."
-docker compose up -d mariadb
-wait_for_container backlog-atlas-mariadb healthy
-
-echo "[deploy] Applying checksum-protected database migrations..."
-docker compose run --rm --no-deps db-init npm run db:migrate
+echo "[deploy] Applying migrations to the configured MariaDB..."
+compose up -d db-init
+compose wait db-init
 
 stop_legacy_collector backlog-refresh
 stop_legacy_collector ci-refresh
@@ -56,9 +57,9 @@ stop_legacy_collector ci-refresh
 echo "[deploy] Starting the dashboard before the collectors..."
 # Force recreation is intentional: Compose otherwise leaves services attached to
 # the previous image ID when backlog-atlas:local is rebuilt under the same tag.
-docker compose up -d --no-deps --force-recreate app
+compose up -d --no-deps --force-recreate app
 wait_for_container backlog-atlas-dashboard healthy
-docker compose up -d --no-deps --force-recreate $workers
+compose up -d --no-deps --force-recreate $workers
 wait_for_container backlog-atlas-backlog-collector
 wait_for_container backlog-atlas-ci-collector
 wait_for_container backlog-atlas-test-health-audit
@@ -70,7 +71,7 @@ trivy_image=$(docker image inspect backlog-atlas-trivy:local --format '{{.Id}}')
 for service in $runtime_services; do
   expected_image=$app_image
   if [ "$service" = trivy-scan ]; then expected_image=$trivy_image; fi
-  container_id=$(docker compose ps -q "$service")
+  container_id=$(compose ps -q "$service")
   actual_image=$(docker inspect --format '{{.Image}}' "$container_id")
   restart_count=$(docker inspect --format '{{.RestartCount}}' "$container_id")
   if [ "$actual_image" != "$expected_image" ]; then
@@ -80,5 +81,5 @@ for service in $runtime_services; do
   echo "[deploy] ${service}: image synchronized · restarts=${restart_count}"
 done
 
-docker compose ps $runtime_services
+compose ps $runtime_services
 echo "[deploy] Deployment complete. MariaDB and named-volume data were preserved."
