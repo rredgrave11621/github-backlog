@@ -44,8 +44,8 @@ wait_for_container() {
   return 1
 }
 
-echo "[deploy] Building the app and Trivy images..."
-compose build app trivy-scan
+echo "[deploy] Building the dashboard and component images..."
+compose build app backlog-collector test-health-audit notification-delivery trivy-scan
 
 echo "[deploy] Applying migrations to the configured MariaDB..."
 compose up -d db-init
@@ -56,7 +56,7 @@ stop_legacy_collector ci-refresh
 
 echo "[deploy] Starting the dashboard before the collectors..."
 # Force recreation is intentional: Compose otherwise leaves services attached to
-# the previous image ID when backlog-atlas:local is rebuilt under the same tag.
+# the previous image ID when a local image is rebuilt under the same tag.
 compose up -d --no-deps --force-recreate app
 wait_for_container backlog-atlas-dashboard healthy
 compose up -d --no-deps --force-recreate $workers
@@ -66,12 +66,10 @@ wait_for_container backlog-atlas-test-health-audit
 wait_for_container backlog-atlas-notification-delivery
 wait_for_container backlog-atlas-trivy-scan
 
-app_image=$(docker image inspect backlog-atlas:local --format '{{.Id}}')
-trivy_image=$(docker image inspect backlog-atlas-trivy:local --format '{{.Id}}')
 for service in $runtime_services; do
-  expected_image=$app_image
-  if [ "$service" = trivy-scan ]; then expected_image=$trivy_image; fi
   container_id=$(compose ps -q "$service")
+  image_name=$(docker inspect --format '{{.Config.Image}}' "$container_id")
+  expected_image=$(docker image inspect "$image_name" --format '{{.Id}}')
   actual_image=$(docker inspect --format '{{.Image}}' "$container_id")
   restart_count=$(docker inspect --format '{{.RestartCount}}' "$container_id")
   if [ "$actual_image" != "$expected_image" ]; then

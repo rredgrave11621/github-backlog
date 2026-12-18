@@ -1,0 +1,35 @@
+images:
+  repositoryPrefix: ghcr.io/rredgrave11621/github-backlog
+  tag: "" # Defaults to the chart's appVersion.
+  pullSecret: ghcr-pull # Existing Secret for the private beta images. Set "" for public images.
+
+database:
+  host: "" # Required. Use an external MariaDB hostname that matches its TLS certificate.
+  port: 3306
+  name: backlog_atlas
+  user: backlog_atlas
+  secretName: backlog-atlas-db # Existing Secret: external-app-password, optionally external-ca.pem.
+
+schemaSetup:
+  enabled: true # Create or update tables in an existing database. This does not copy data.
+
+persistence:
+  existingClaim: "" # Optional existing ReadWriteMany claim. Otherwise the chart creates one.
+  storageClass: "" # Empty uses the cluster's default; it must support ReadWriteMany.
+  size: 10Gi
+
+dashboard:
+  url: "" # Optional override for report links. Defaults to the Ingress URL or localhost.
+
+ingress:
+  enabled: true
+  className: nginx
+  host: "" # Required when enabled. Set a DNS name without a protocol or path.
+  tlsSecretName: "" # Existing TLS Secret in the release namespace. Recommended outside local testing.
+
+workers:
+  backlog-collector: true
+  ci-collector: true
+  test-health-auditor: true
+  notification: true
+  trivy: true

@@ -1,0 +1,30 @@
+{{- if .Values.ingress.enabled }}
+{{- $host := include "backlog-atlas.ingressHost" . }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "backlog-atlas.dashboardName" . }}
+  labels:
+    app.kubernetes.io/name: backlog-atlas
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: dashboard
+spec:
+  ingressClassName: {{ required "Set ingress.className to the NGINX IngressClass" .Values.ingress.className | quote }}
+  {{- with .Values.ingress.tlsSecretName }}
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      secretName: {{ . | quote }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "backlog-atlas.dashboardName" . }}
+                port:
+                  name: http
+{{- end }}

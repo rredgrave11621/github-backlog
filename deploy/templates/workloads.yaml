@@ -1,0 +1,113 @@
+{{- $workloads := list
+  (dict "name" "dashboard" "image" "dashboard")
+  (dict "name" "backlog-collector" "image" "collector" "script" "backlog-collector")
+  (dict "name" "ci-collector" "image" "collector" "script" "ci-collector")
+  (dict "name" "test-health-auditor" "image" "test-health-auditor" "script" "test-health-audit")
+  (dict "name" "notification" "image" "notification" "script" "notification-delivery")
+  (dict "name" "trivy" "image" "trivy" "script" "container-security-scan")
+-}}
+{{- range $workload := $workloads }}
+{{- $name := $workload.name }}
+{{- $dashboard := eq $name "dashboard" }}
+{{- $usesDatabase := ne $name "ci-collector" }}
+{{- if or $dashboard (index $.Values.workers $name) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ printf "%s-%s" $.Release.Name $name | trunc 63 | trimSuffix "-" }}
+  labels:
+    app.kubernetes.io/name: backlog-atlas
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: backlog-atlas
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        app.kubernetes.io/component: {{ $name }}
+    spec:
+      {{- include "backlog-atlas.podSettings" $ | nindent 6 }}
+      {{- if and $usesDatabase (not $.Values.schemaSetup.enabled) }}
+      initContainers:
+        - name: schema-check
+          image: {{ include "backlog-atlas.image" (dict "root" $ "component" "dashboard") | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - node
+            - --input-type=module
+            - -e
+            - |-
+              {{- $.Files.Get "files/check-schema.mjs" | nindent 14 }}
+          securityContext:
+            {{- include "backlog-atlas.containerSecurity" $ | nindent 12 }}
+          env:
+            {{- include "backlog-atlas.databaseEnv" $ | nindent 12 }}
+          volumeMounts:
+            {{- include "backlog-atlas.databaseMount" $ | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "backlog-atlas.image" (dict "root" $ "component" $workload.image) | quote }}
+          imagePullPolicy: IfNotPresent
+          {{- with $workload.script }}
+          args: ["npm", "run", {{ . | quote }}]
+          {{- end }}
+          securityContext:
+            {{- include "backlog-atlas.containerSecurity" $ | nindent 12 }}
+          env:
+            - name: DATA_DIR
+              value: /app/data
+            {{- if $usesDatabase }}
+            {{- include "backlog-atlas.databaseEnv" $ | nindent 12 }}
+            {{- end }}
+            {{- if or $dashboard (eq $name "notification") }}
+            - name: BACKLOG_DASHBOARD_URL
+              value: {{ include "backlog-atlas.dashboardUrl" $ | quote }}
+            {{- end }}
+            {{- if eq $name "trivy" }}
+            - name: TRIVY_CACHE_DIR
+              value: /app/.cache/trivy
+            {{- end }}
+          {{- if $dashboard }}
+          ports:
+            - name: http
+              containerPort: 4173
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            {{- if $usesDatabase }}
+            {{- include "backlog-atlas.databaseMount" $ | nindent 12 }}
+            {{- end }}
+            {{- if eq $name "trivy" }}
+            - name: trivy-cache
+              mountPath: /app/.cache/trivy
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "backlog-atlas.dataClaim" $ | quote }}
+        {{- if $usesDatabase }}
+        {{- include "backlog-atlas.databaseVolume" $ | nindent 8 }}
+        {{- end }}
+        {{- if eq $name "trivy" }}
+        - name: trivy-cache
+          emptyDir: {}
+        {{- end }}
+{{- end }}
+{{- end }}

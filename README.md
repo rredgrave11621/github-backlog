@@ -18,6 +18,8 @@ docker compose up --build
 
 Edit `x-deploy` in [compose.yaml](compose.yaml) for a custom port, dashboard URL, database, or worker settings. See the [Docker operations guide](docs/installation.md) for background mode and existing installations.
 
+For Kubernetes, see the [Helm chart](deploy/README.md).
+
 ## Contents
 
 - [Architecture and data flow](#how-the-components-work-together)
@@ -63,7 +65,7 @@ The major runtime components are:
 |---|---|---|---|
 | `mariadb` | `backlog-atlas-mariadb` | Report index, auth state, schedules, recipient mappings, and delivery history | Long-running |
 | `db-secrets` | Compose-managed | Prepares persistent MariaDB credential files before startup | One-shot |
-| `db-init` | `backlog-atlas-db-init` | Applies checksum-protected schema migrations before dependent services start | One-shot at startup |
+| `db-init` | `backlog-atlas-db-init` | Applies checksum-protected schema migrations using the dashboard image | One-shot job at startup |
 | `app` | `backlog-atlas-dashboard` | Serves the static UI and local JSON API on port 4173 | Long-running |
 | `backlog-collector` | `backlog-atlas-backlog-collector` | Collects issues, PRs, reviews, members, owners, bot evidence, and scores every 15 minutes or on demand | Long-running |
 | `ci-collector` | `backlog-atlas-ci-collector` | Inventories GitHub Actions workflow-file presence every 5 minutes | Long-running |
@@ -71,6 +73,8 @@ The major runtime components are:
 | `trivy-scan` | `backlog-atlas-trivy-scan` | Discovers GHCR packages and scans the newest tagged immutable digest sequentially; supports all-package schedules and one-package on-demand scans | Long-running |
 | `notification-delivery` | `backlog-atlas-notification-delivery` | Sends Google Chat reports/reminders and weekly per-person Gmail summaries | Long-running |
 | `runner` | `backlog-atlas-report-runner` | Generates the complete backlog and strict test-health reports | On-demand `tools` profile |
+
+The [component image inventory](docs/installation.md#component-images) lists the separately published dashboard, collector, auditor, notification, and Trivy images.
 
 Named volumes survive normal container recreation:
 
@@ -615,7 +619,7 @@ This split lets analytics evolve without a data migration or a dashboard rewrite
 ```text
 backlog-atlas/
 ├── compose.yaml                    # Packaged multi-container runtime
-├── Dockerfile                      # Shared Node.js + Python image for app and workers
+├── Dockerfile                      # Dashboard, collector, test auditor, and notification build targets
 ├── server.js                      # HTTP server, API routing, static files
 ├── config/
 │   └── backlog-policy.json         # Severity, GHOST, repo, and test rules

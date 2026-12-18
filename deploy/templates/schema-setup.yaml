@@ -1,0 +1,36 @@
+{{- if hasKey .Values "migration" }}
+{{- fail "migration.enabled was renamed to schemaSetup.enabled; remove the old migration setting and use schemaSetup.enabled" }}
+{{- end }}
+{{- if .Values.schemaSetup.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-schema-setup" .Release.Name | trunc 63 | trimSuffix "-" }}
+  labels:
+    app.kubernetes.io/name: backlog-atlas
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: schema-setup
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  activeDeadlineSeconds: 180
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      {{- include "backlog-atlas.podSettings" . | nindent 6 }}
+      containers:
+        - name: schema-setup
+          image: {{ include "backlog-atlas.image" (dict "root" . "component" "dashboard") | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["npm", "run", "db:migrate"]
+          securityContext:
+            {{- include "backlog-atlas.containerSecurity" . | nindent 12 }}
+          env:
+            {{- include "backlog-atlas.databaseEnv" . | nindent 12 }}
+          volumeMounts:
+            {{- include "backlog-atlas.databaseMount" . | nindent 12 }}
+      volumes:
+        {{- include "backlog-atlas.databaseVolume" . | nindent 8 }}
+{{- end }}

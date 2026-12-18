@@ -3,6 +3,12 @@ name: backlog-atlas
 # Deployment settings. The services below reuse these values; no .env file is needed.
 # Keep credentials in the private volumes, not in this section.
 x-deploy:
+  images:
+    dashboard: &dashboard-image backlog-atlas-dashboard:local
+    collector: &collector-image backlog-atlas-collector:local
+    testHealthAuditor: &test-health-image backlog-atlas-test-health-auditor:local
+    notification: &notification-image backlog-atlas-notification:local
+    trivy: &trivy-image backlog-atlas-trivy:local
   dashboard:
     ports: &dashboard-ports
       - "4173:4173"
@@ -64,7 +70,7 @@ x-deploy:
 services:
   db-secrets:
     scale: *bundled-mariadb-enabled
-    image: backlog-atlas:local
+    image: *dashboard-image
     user: "0:0"
     volumes:
       - db-secrets:/run/backlog-atlas-db
@@ -99,7 +105,7 @@ services:
 
   db-init:
     container_name: backlog-atlas-db-init
-    image: backlog-atlas:local
+    image: *dashboard-image
     environment:
       <<: *mariadb-environment
       DATA_DIR: /app/data
@@ -120,7 +126,8 @@ services:
     container_name: backlog-atlas-dashboard
     build:
       context: .
-    image: backlog-atlas:local
+      target: dashboard
+    image: *dashboard-image
     ports: *dashboard-ports
     environment:
       <<: [*mariadb-environment, *dashboard-environment]
@@ -143,7 +150,7 @@ services:
 
   runner:
     container_name: backlog-atlas-report-runner
-    image: backlog-atlas:local
+    image: *collector-image
     profiles:
       - tools
     environment:
@@ -164,7 +171,7 @@ services:
 
   ci-collector:
     container_name: backlog-atlas-ci-collector
-    image: backlog-atlas:local
+    image: *collector-image
     healthcheck:
       disable: true
     environment:
@@ -182,7 +189,10 @@ services:
 
   test-health-audit:
     container_name: backlog-atlas-test-health-audit
-    image: backlog-atlas:local
+    build:
+      context: .
+      target: test-health-auditor
+    image: *test-health-image
     healthcheck:
       disable: true
     environment:
@@ -207,7 +217,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.trivy
-    image: backlog-atlas-trivy:local
+    image: *trivy-image
     healthcheck:
       disable: true
     environment:
@@ -229,7 +239,10 @@ services:
 
   backlog-collector:
     container_name: backlog-atlas-backlog-collector
-    image: backlog-atlas:local
+    build:
+      context: .
+      target: collector
+    image: *collector-image
     healthcheck:
       disable: true
     environment:
@@ -251,7 +264,10 @@ services:
 
   notification-delivery:
     container_name: backlog-atlas-notification-delivery
-    image: backlog-atlas:local
+    build:
+      context: .
+      target: notification
+    image: *notification-image
     healthcheck:
       disable: true
     environment:
@@ -276,7 +292,7 @@ services:
 
   db-compact:
     container_name: backlog-atlas-db-compact
-    image: backlog-atlas:local
+    image: *dashboard-image
     profiles:
       - maintenance
     environment:

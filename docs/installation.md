@@ -20,7 +20,23 @@ Apply changes with:
 sh scripts/deploy-compose.sh
 ```
 
-This rebuilds the app and scanner images, applies schema migrations, starts the dashboard first, and recreates the workers. An upgrade does not delete or reinitialize database data.
+This rebuilds the component images, applies schema migrations, starts the dashboard first, and recreates the workers. An upgrade does not delete or reinitialize database data.
+
+## Component images
+
+Compose builds one image per component. The beta registry images use the `beta-v0.0.1` tag.
+
+| Component | GHCR image | Runs |
+|---|---|---|
+| Dashboard | `ghcr.io/rredgrave11621/github-backlog-dashboard:beta-v0.0.1` | Web app and one-shot database jobs |
+| Collector | `ghcr.io/rredgrave11621/github-backlog-collector:beta-v0.0.1` | Backlog collector, CI inventory collector, and optional full-report job |
+| Test-health auditor | `ghcr.io/rredgrave11621/github-backlog-test-health-auditor:beta-v0.0.1` | Scheduled and manual test-health audits |
+| Notifications | `ghcr.io/rredgrave11621/github-backlog-notification:beta-v0.0.1` | Google Chat and Gmail delivery |
+| Trivy | `ghcr.io/rredgrave11621/github-backlog-trivy:beta-v0.0.1` | GHCR package discovery and image scanning |
+
+The backlog and CI collectors run as separate services from the same collector image using different commands. MariaDB uses its upstream image.
+
+Schema setup is a **job**, not a long-running service. In Compose, `db-init` runs `npm run db:migrate` from the dashboard image and exits. The application and database-backed workers wait for it to succeed. In Helm, `schemaSetup.enabled` controls the Job that uses this same image and command.
 
 ## Optional configuration
 

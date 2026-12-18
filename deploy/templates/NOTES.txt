@@ -1,0 +1,16 @@
+{{- if .Values.ingress.enabled }}
+Open the dashboard at {{ include "backlog-atlas.ingressUrl" . }}.
+Point DNS for {{ include "backlog-atlas.ingressHost" . }} at the NGINX Ingress address:
+
+  kubectl -n {{ .Release.Namespace }} get ingress {{ include "backlog-atlas.dashboardName" . }}
+{{- else }}
+Open the dashboard locally:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "backlog-atlas.dashboardName" . }} 4173:4173
+
+Visit http://localhost:4173.
+{{- end }}
+
+For a fresh install, read the one-time admin setup key from:
+
+  kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "backlog-atlas.dashboardName" . }}
